@@ -333,3 +333,27 @@ def test_plain_indentation_outline_provides_parents_across_card_markers():
     ]
     assert cards[2]["context"] == cards[1]["context"]
     assert "Explanation one." not in cards[2]["front"]
+
+
+def test_image_display_width_follows_pdf_not_raster_resolution():
+    from exporter import fields_for
+
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_text((40, 40), "CARTE")
+    p.insert_text((40, 70), "Title")
+    # Identical high-resolution raster, intentionally displayed at two sizes.
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 800, 480), False)
+    pix.clear_with(120)
+    p.insert_image(fitz.Rect(60, 110, 110, 140), pixmap=pix)
+    p.insert_image(fitz.Rect(60, 180, 260, 300), pixmap=pix)
+    card = parse_pdf(doc.tobytes())[0]
+
+    small = 'style="width:50px;max-width:100%;height:auto"'
+    large = 'style="width:200px;max-width:100%;height:auto"'
+    assert small in card["back"] and large in card["back"]
+    assert card["back"].index(small) < card["back"].index(large)
+    assert all(fitz.Pixmap(raw).width >= 800 for _, raw in card["media"])
+    assert small in preview_html(card["back"], card["media"])
+    assert large in preview_html(card["back"], card["media"])
+    assert small in fields_for(card)[1] and large in fields_for(card)[1]

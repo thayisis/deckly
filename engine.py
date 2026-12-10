@@ -417,9 +417,18 @@ def render_blocks(blocks):
                         f'<span style="position:absolute;right:100%;margin-right:8px;top:{fraction:g}%">'
                         f"{html.escape(_display_bullet(linked.get('bullet_text', '•')))}</span>"
                     )
+            # Display at the source layout width, not the PNG's raster width.
+            # Like indentation above, map PDF points to CSS pixels so small
+            # images stay small; max-width lets them shrink on narrow screens.
+            width_style = ""
+            bbox = block.get("bbox")
+            if bbox is not None:
+                width = bbox[2] - bbox[0]
+                if math.isfinite(width) and width > 0:
+                    width_style = f"width:{width:g}px;"
             result.append(
                 f'<div style="{style}">{glyphs}<img src="{html.escape(block["media_name"], quote=True)}" '
-                'style="max-width:100%;height:auto" alt="Image du PDF"></div>'
+                f'style="{width_style}max-width:100%;height:auto" alt="Image du PDF"></div>'
             )
         else:
             bullet = block.get("bullet_text", "") if block.get("bullet") else ""
