@@ -47,7 +47,10 @@ def build_native_apkg(cards, plan, deck_name, digest, legacy_builder):
             card = cards[i]
             kind = card["type"]
             entry = dict(
-                kind=kind, guid=genanki.guid_for("anki-studio-v8", digest, i, kind)
+                kind=kind, guid=genanki.guid_for(
+                    "anki-studio-v8", digest,
+                    card["id"] if "duplicate_of" in card else i, kind
+                )
             )
             if kind == "CARTE OCCLUSION":
                 entry.update(

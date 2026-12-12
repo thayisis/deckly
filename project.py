@@ -5,6 +5,7 @@ import hashlib
 import html
 import io
 import math
+import re
 import zipfile
 from pathlib import PurePosixPath
 
@@ -84,10 +85,30 @@ def _load(payload):
             raise ValueError("PDF source altéré.")
         originals = parse_pdf(data)
         entries = manifest["cards"]
-        if not isinstance(entries, list) or len(entries) != len(originals):
+        if not isinstance(entries, list) or len(entries) < len(originals):
             raise ValueError("Nombre de cartes différent du PDF source.")
         result = []
-        for entry, original in zip(entries, originals):
+        seen_ids = set()
+        for index, entry in enumerate(entries):
+            if index < len(originals):
+                original = originals[index]
+                if "duplicate_of" in entry:
+                    raise ValueError("Une carte source ne peut pas être une copie.")
+            else:
+                source = entry.get("duplicate_of")
+                ident = entry.get("id")
+                if (
+                    type(source) is not int or not 0 <= source < len(originals)
+                    or not isinstance(ident, str)
+                    or not re.fullmatch(r"copy-[0-9a-f]{32}", ident)
+                    or ident in seen_ids
+                ):
+                    raise ValueError("Identité ou origine de copie invalide.")
+                original = copy.deepcopy(originals[source])
+                if original["type"] != "CARTE OCCLUSION" or not original.get("io", {}).get("canvas"):
+                    raise ValueError("Seules les occlusions avec image peuvent être copiées.")
+                original.update(id=ident, duplicate_of=source)
+            seen_ids.add(original["id"])
             if (
                 entry["stable_id"] != card_id(digest, original)
                 or entry["id"] != original["id"]

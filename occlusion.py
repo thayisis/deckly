@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import math
+import uuid
 
 import pymupdf as fitz
 from native_io import native_rectangles
@@ -140,6 +141,24 @@ def invalidate(card):
     io = card["io"]
     io.update(previewed=[], reviewed=[], verified=None)
     io["epoch"] += 1
+
+
+def duplicate_occlusion(card, *, with_masks=False):
+    """Create an independent note with the same PDF provenance and image."""
+    state = card.get("io", {})
+    if card["type"] != "CARTE OCCLUSION" or not state.get("canvas"):
+        raise ValueError("Seule une occlusion avec image peut être dupliquée.")
+    if state.get("draft"):
+        raise ValueError("Terminer le dessin en cours avant de dupliquer.")
+    duplicate = copy.deepcopy(card)
+    duplicate["duplicate_of"] = card.get("duplicate_of", card["id"])
+    duplicate["id"] = "copy-" + uuid.uuid4().hex
+    duplicate["io"].update(
+        masks=canonical_masks(state["masks"]) if with_masks else [],
+        previewed=[], reviewed=[], verified=None, draft=False, epoch=0,
+        last_event=None,
+    )
+    return duplicate
 
 
 def apply_editor_event(card, event, editor_id):

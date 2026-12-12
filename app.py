@@ -35,6 +35,7 @@ from occlusion import (
     ready_to_confirm,
     confirm_note,
     invalidate,
+    duplicate_occlusion,
 )
 from occlusion_component import editor as occlusion_editor
 
@@ -133,6 +134,7 @@ if st.session_state.get("input_id") != input_id:
         exchange=exchange,
         correction_notice=None,
         export_selection=None,
+        pending_duplicate=None,
     )
 data = st.session_state.pdf_data
 digest = st.session_state.digest
@@ -228,7 +230,18 @@ if mode == "ChatGPT manuel (gratuit)":
     if st.session_state.correction_notice:
         st.success(st.session_state.correction_notice)
 
-io_indices = [i for i, c in enumerate(cards) if c["type"] == "CARTE OCCLUSION" and c.get("io", {}).get("canvas")]
+# Keep original storage indices stable for existing Anki GUIDs and pending exchanges.
+# Display copies directly after their source, without shifting those indices.
+display_indices = sorted(
+    range(len(cards)), key=lambda i: (cards[i].get("duplicate_of", i), i)
+)
+io_indices = [
+    i for i in display_indices
+    if cards[i]["type"] == "CARTE OCCLUSION" and cards[i].get("io", {}).get("canvas")
+]
+pending = st.session_state.pop("pending_duplicate", None)
+if pending is not None:
+    st.session_state[f"select_{digest}"] = pending
 io_mode = st.toggle("Gérer les occlusions", disabled=not io_indices, key="io_mode")
 if io_mode and io_indices:
     selected = st.session_state.get(f"select_{digest}", io_indices[0])
@@ -249,9 +262,10 @@ if io_mode and io_indices:
 
 index = st.selectbox(
     "Choisir une carte",
-    io_indices if io_mode and io_indices else range(len(cards)),
+    io_indices if io_mode and io_indices else display_indices,
     format_func=lambda i, reviewed=frozenset(validated): (
         f"{'✓ ' if i in reviewed else ''}{i + 1} · "
+        f"{'Copie de ' + str(cards[i]['duplicate_of'] + 1) + ' · ' if 'duplicate_of' in cards[i] else ''}"
         f"{' — '.join(cards[i]['context'] + [cards[i]['title']])[:90] or ('[Occlusion sans titre]' if cards[i]['type'] == 'CARTE OCCLUSION' else '[Titre à renseigner]')}"
     ),
     key=f"select_{digest}",
@@ -347,6 +361,27 @@ if card["type"] == "CARTE OCCLUSION" and card.get("io", {}).get("canvas"):
     # Optional per-mask review controls are intentionally not shown.
     if state["draft"]:
         st.warning("Modification en cours : l’export de cette note est désactivé.")
+    st.caption("Dupliquer cette image pour apprendre dans les deux sens, sans modifier l’original.")
+    copy_empty, copy_masked = st.columns(2)
+    with copy_empty:
+        empty_clicked = st.button(
+            "Dupliquer sans les masques", key="duplicate_empty_" + prefix,
+            disabled=state["draft"],
+        )
+    with copy_masked:
+        masked_clicked = st.button(
+            "Dupliquer avec les masques", key="duplicate_masks_" + prefix,
+            disabled=state["draft"],
+        )
+    if empty_clicked or masked_clicked:
+        duplicate = duplicate_occlusion(card, with_masks=masked_clicked)
+        new_index = len(cards)
+        st.session_state.cards = [*st.session_state.cards, duplicate]
+        st.session_state.pending_duplicate = new_index
+        st.session_state.apkg = None
+        st.session_state.bundle = None
+        st.session_state.project_payload = None
+        st.rerun()
 
 with st.expander("Afficher les problèmes potentiels", expanded=False):
     for warning in card["warnings"]:
