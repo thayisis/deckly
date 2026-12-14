@@ -385,8 +385,152 @@ def _display_bullet(value):
     return value if re.fullmatch(r"\d+[.)]", value) else "•"
 
 
+def _numbered_list_display(blocks):
+    """Repair only corroborated duplicate list glyphs, in the display copy.
+
+    Some PDFs encode a numbered label twice, and split its trailing dot into
+    the wrapped line. Require a consecutive sequence and matching geometry;
+    never clean arbitrary dots or numbers from scientific content.
+    """
+    items = copy.deepcopy(blocks)
+    skip = set()
+
+    def unchanged(b):
+        return (
+            b.get("kind") == "text"
+            and b.get("bbox") is not None
+            and b.get("page") is not None
+            and b.get("text") == b.get("layout_text")
+        )
+
+    def same_column(a, b):
+        return (
+            a.get("page") == b.get("page")
+            and abs(a["bbox"][0] - b["bbox"][0]) <= 8
+        )
+
+    def nearby(a, b):
+        return (
+            a.get("page") == b.get("page")
+            and 0 <= b["bbox"][1] - a["bbox"][1]
+            <= 2.5 * max(a.get("font_size", 12), b.get("font_size", 12))
+        )
+
+    def same_row(a, b):
+        return (
+            a.get("page") == b.get("page")
+            and abs(a["bbox"][1] - b["bbox"][1])
+            <= max(4, a.get("font_size", 12) * .28)
+            and 0 <= b["bbox"][0] - a["bbox"][2] <= 70
+        )
+
+    def number(b):
+        if not unchanged(b):
+            return None
+        if b.get("bullet"):
+            m = re.fullmatch(r"([1-9]\d*)[.)]?", b.get("bullet_text", ""))
+            return (int(m[1]), 0) if m and b["text"] else None
+        m = re.match(r"([1-9]\d*)[.)]?\s+(?=[^\W\d_])", b["text"])
+        return (int(m[1]), m.end()) if m else None
+
+    def trim(b, offset):
+        # Slice the original runs too, so remaining indices, superscripts and
+        # other styled glyphs keep their exact formatting.
+        if not offset:
+            return
+        b["text"] = b["text"][offset:]
+        b["layout_text"] = b["text"]
+        runs = b.get("text_runs", [])
+        if runs:
+            rest = []
+            remaining = offset
+            for run in runs:
+                if remaining >= len(run["text"]):
+                    remaining -= len(run["text"])
+                    continue
+                rest.append(dict(run, text=run["text"][remaining:]))
+                remaining = 0
+            b["text_runs"] = rest
+
+    for i in range(2, len(items)):
+        if i in skip:
+            continue
+        a, b = items[i-2:i]
+        first, second = number(a), number(b)
+        if not first or not second or second[0] != first[0] + 1:
+            continue
+        if not same_column(a, b) or not nearby(a, b):
+            continue
+        expected = second[0] + 1
+        n = str(expected)
+        current = items[i]
+        if not unchanged(current) or not nearby(b, current):
+            continue
+        target = current
+        j = i
+        offset = None
+        # Two copies in one physical line, e.g. "3 .3 Si ...".
+        doubled = re.match(
+            rf"{n}[.)]?\s*[.]?\s*{n}[.)]?\s+(?=[^\W\d_])",
+            current["text"],
+        )
+        if doubled and same_column(b, current):
+            offset = doubled.end()
+        # A detached left-hand number and a second copy in the text line.
+        elif (
+            re.fullmatch(rf"{n}[.)]?", current["text"] or current.get("bullet_text", ""))
+            and i + 1 < len(items)
+        ):
+            candidate = items[i+1]
+            if unchanged(candidate) and same_row(current, candidate) and same_column(b, candidate):
+                inner = re.match(rf"\.?\s*{n}[.)]?\s+(?=[^\W\d_])", candidate["text"])
+                if inner:
+                    j, target, offset = i+1, candidate, inner.end()
+                    skip.add(i)
+        # An already extracted numbered bullet duplicated inside its own text.
+        if offset is None and current.get("bullet"):
+            label = current.get("bullet_text", "")
+            inner = re.match(rf"\.?\s*{n}[.)]?\s+(?=[^\W\d_])", current["text"])
+            if re.fullmatch(rf"{n}[.)]?", label) and inner and same_column(b, current):
+                offset = inner.end()
+        if offset is None:
+            continue
+        # Only the display copy is altered. Keep source data and user edits.
+        for item, (num, cut) in ((a, first), (b, second), (target, (expected, offset))):
+            trim(item, cut)
+            item["bullet"] = True
+            item["bullet_text"] = f"{num}."
+            item["continuation"] = False
+        # A stray dot on the immediately following wrapped line is safe to
+        # suppress only in this confirmed duplicate-label case.
+        k = j + 1
+        if k >= len(items) or re.search(r"[.!?;:]$", target["text"].rstrip()):
+            continue
+        tail = items[k]
+        detached = None
+        if unchanged(tail) and tail["text"] == "." and k + 1 < len(items):
+            next_tail = items[k+1]
+            if unchanged(next_tail) and same_row(tail, next_tail):
+                detached, k, tail = k, k+1, next_tail
+        if not unchanged(tail) or not nearby(target, tail) or tail.get("bullet"):
+            continue
+        if not same_column(target, tail):
+            continue
+        dot = re.match(r"(?:\.\s*){1,2}(?=[^\W\d_])", tail["text"])
+        cut = dot.end() if dot else 0
+        if not (dot or detached is not None) or not tail["text"][cut:cut+1].islower():
+            continue
+        trim(tail, cut)
+        tail["continuation"] = True
+        if detached is not None:
+            skip.add(detached)
+
+    return [b for i, b in enumerate(items) if i not in skip]
+
+
 def render_blocks(blocks):
     """HTML derived from editable text + physical indentation, preserving line order."""
+    blocks = _numbered_list_display(blocks)
     result = []
     image_ids = {b.get("source_id") for b in blocks if b["kind"] == "image"}
     associated = {}

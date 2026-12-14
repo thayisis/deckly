@@ -357,3 +357,62 @@ def test_image_display_width_follows_pdf_not_raster_resolution():
     assert small in preview_html(card["back"], card["media"])
     assert large in preview_html(card["back"], card["media"])
     assert small in fields_for(card)[1] and large in fields_for(card)[1]
+
+
+def _numbered_fragment(text, x, y, **kwargs):
+    return dict(
+        kind="text", text=text, layout_text=text, page=0,
+        bbox=(x, y, x + max(3, len(text) * 3), y + 10),
+        text_x=x, font_size=12, indent=20, level=0, bullet=False,
+        text_runs=[dict(text=text, ratio=1, rise=0)],
+        **kwargs,
+    )
+
+
+def test_numbered_duplicate_and_wrapped_dots_are_repaired_only_in_display():
+    import copy
+    from engine import render_blocks
+    blocks = [
+        _numbered_fragment("1 Les liens doubles et triples", 60, 10),
+        _numbered_fragment("2 Si plusieurs structures", 60, 25),
+        _numbered_fragment("3", 42, 40),
+        _numbered_fragment(".3 Si la répulsion est plus forte entre les", 60, 40),
+        _numbered_fragment(".", 42, 55),
+        _numbered_fragment(".doublets liants → modification des angles.", 60, 55),
+    ]
+    baseline = copy.deepcopy(blocks)
+    rendered = render_blocks(blocks)
+    assert blocks == baseline
+    assert ">1.</span>" in rendered and ">2.</span>" in rendered
+    assert rendered.count(">3.</span>") == 1
+    assert ".3 Si" not in rendered and ".doublets" not in rendered
+    assert "entre les doublets liants → modification des angles." in rendered
+
+
+def test_numbered_duplicate_inline_keeps_styled_glyphs_and_unrelated_numbers():
+    from engine import render_blocks
+    blocks = [
+        _numbered_fragment("1 Premier", 60, 10),
+        _numbered_fragment("2 Deuxième", 60, 25),
+        _numbered_fragment("3 .3 Réaction H2O", 60, 40),
+        _numbered_fragment("0.3 mol", 60, 55),
+    ]
+    blocks[2]["text_runs"] = [
+        dict(text="3 .3 Réaction H", ratio=1, rise=0),
+        dict(text="2", ratio=.7, rise=-.2),
+        dict(text="O", ratio=1, rise=0),
+    ]
+    rendered = render_blocks(blocks)
+    assert ">3.</span>" in rendered and "3 .3" not in rendered
+    assert "vertical-align:-0.2em" in rendered
+    assert "0.3 mol" in rendered
+
+
+def test_numbered_repair_does_not_guess_without_consecutive_evidence():
+    from engine import render_blocks
+    blocks = [
+        _numbered_fragment("1 Premier", 60, 10),
+        _numbered_fragment("4 Quatrième", 60, 25),
+        _numbered_fragment("3 .3 Si cette notation est voulue", 60, 40),
+    ]
+    assert "3 .3 Si cette notation est voulue" in render_blocks(blocks)
