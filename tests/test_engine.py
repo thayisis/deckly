@@ -416,3 +416,13 @@ def test_numbered_repair_does_not_guess_without_consecutive_evidence():
         _numbered_fragment("3 .3 Si cette notation est voulue", 60, 40),
     ]
     assert "3 .3 Si cette notation est voulue" in render_blocks(blocks)
+
+
+def test_numbered_repair_preserves_larger_number_with_repeated_digits():
+    from engine import render_blocks
+    blocks = [
+        _numbered_fragment("1 Premier", 60, 10),
+        _numbered_fragment("2 Deuxième", 60, 25),
+        _numbered_fragment("33 molécules", 60, 40),
+    ]
+    assert "33 molécules" in render_blocks(blocks)

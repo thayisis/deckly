@@ -471,7 +471,7 @@ def _numbered_list_display(blocks):
         offset = None
         # Two copies in one physical line, e.g. "3 .3 Si ...".
         doubled = re.match(
-            rf"{n}[.)]?\s*[.]?\s*{n}[.)]?\s+(?=[^\W\d_])",
+            rf"{n}(?:[.)]\s*|\s+[.]?\s*){n}[.)]?\s+(?=[^\W\d_])",
             current["text"],
         )
         if doubled and same_column(b, current):
