@@ -10,6 +10,7 @@ import genanki
 
 from engine import reconstruct_lines, render_blocks
 from occlusion import invalidate
+from exporter import cloze_numbers, fields_for
 
 SCHEMA = "anki-studio-corrections-v1"
 
@@ -44,7 +45,7 @@ def state_hash(card):
 
 
 def plain_front(card):
-    return html.unescape(re.sub(r"<[^>]*>", "", card["front"]))
+    return html.unescape(re.sub(r"</?[A-Za-z][^>]*>", "", card["front"]))
 
 
 def make_request(cards, digest, indices=None):
@@ -60,6 +61,7 @@ def make_request(cards, digest, indices=None):
                 id=ident,
                 type=c["type"],
                 front=plain_front(c),
+                **({"cloze_text": html.unescape(re.sub(r"</?[A-Za-z][^>]*>", "", fields_for(c)[0]))} if c["type"] == "CARTE CLOZE" else {}),
                 source_title=c.get("original_title", c["title"]),
                 context=c.get("source_context", c["context"]),
                 # Physical lines, bullets and indent; images stay on the server/project.
@@ -104,13 +106,17 @@ def chatgpt_prompt(request):
         "Histologie : distingue critères, mode/nature de sécrétion, morphologie, rôle et localisation. "
         "Ne confonds pas les catégories avec des définitions ; ne change aucun terme du cours. "
         "Les images ne sont pas envoyées : ne déduis jamais de diagnostic visuel.\n"
-        "Conserve les types Basic, Cloze et Occlusion. Les suppressions Cloze existantes du recto "
-        "{{c1::texte}} doivent rester identiques. N’invente ni suppression ni masque. "
+        "Conserve les types Basic, Cloze et Occlusion. Pour une CLOZE, conserve une phrase à trous "
+        "avec la syntaxe {{c1::texte}} ; tu peux déplacer les trous dans le recto pour améliorer la mémorisation "
+        "ou en créer si nécessaire, exclusivement à partir du cours. Ne transforme jamais une Cloze en question Basic. "
+        "Le champ cloze_text des données contient le texte réellement exporté avec les trous. "
+        "Si les trous sont uniquement dans les lignes du verso, conserve le recto et les trous existants du verso. "
+        "Pour une Cloze, move_source_title=false. N’ajoute aucun masque aux Occlusions. "
         "Ne renvoie ni verso, ni HTML, ni images. Ne modifie aucun identifiant. "
         "Renvoie toutes les cartes du lot, chacune une seule fois, en JSON strict selon ce modèle "
         "(remplace seulement front et move_source_title). Si le recto est déjà correct, garde-le.\n"
         "Chaque carte Basic ou Cloze doit avoir un recto non vide, même si son recto source est vide : "
-        "utilise seulement le contexte et le texte du cours pour formuler la question, sans rien inventer. "
+        "utilise seulement le contexte et le texte du cours ; question pour Basic, phrase à trous pour Cloze. "
         "Un recto vide est permis uniquement pour une carte Occlusion ; conserve-le s’il est déjà vide.\n"
         "Avant de renvoyer le JSON, vérifie le nombre de cartes, chaque identifiant et chaque recto.\n"
         + canonical(envelope)
@@ -225,12 +231,17 @@ def apply_corrections(cards, digest, request, states, text):
         if type(entry["move_source_title"]) is not bool:
             raise ValueError("move_source_title doit être true ou false.")
         if c["type"] == "CARTE CLOZE":
-            old = re.findall(r"{{c\d+::.*?}}", html.unescape(c["front"]), re.S)
-            new = re.findall(r"{{c\d+::.*?}}", front, re.S)
-            if old != new:
+            candidate = copy.deepcopy(c)
+            candidate["front"] = html.escape(front.strip())
+            if front.strip() != plain_front(c).strip() and cloze_numbers(front):
+                candidate["cloze_body_only"] = False
+            if not cloze_numbers(fields_for(candidate)[0]):
                 raise ValueError(
-                    "Les suppressions Cloze du recto doivent rester identiques."
+                    f"Carte {positions[ident] + 1} : Cloze sans suppression valide {{"
+                    "{c1::texte}}. Corriger le JSON avant import."
                 )
+            if ("{{" in front or "}}" in front) and not cloze_numbers(front):
+                raise ValueError("Syntaxe Cloze invalide dans le recto.")
         elif "{{" in front or "}}" in front:
             raise ValueError(
                 "Une carte Basic/Occlusion ne peut pas devenir Cloze par correction du recto."
@@ -241,12 +252,14 @@ def apply_corrections(cards, digest, request, states, text):
         i = positions[entry["id"]]
         c = updated[i]
         changed_front = entry["front"].strip() != plain_front(c).strip()
-        if entry["move_source_title"] or changed_front:
+        if c["type"] != "CARTE CLOZE" and (entry["move_source_title"] or changed_front):
             move_source_title(c)
         if changed_front:
             c.update(title=entry["front"].strip(), context=[])
             c["title_html"] = html.escape(c["title"])
             c["front"] = c["title_html"]
+            if c["type"] == "CARTE CLOZE" and cloze_numbers(entry["front"]):
+                c["cloze_body_only"] = False
         c["back"] = render_blocks(c["blocks"])
         if c != cards[i]:
             c["manual_correction"] = True
