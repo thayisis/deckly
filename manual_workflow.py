@@ -109,6 +109,10 @@ def chatgpt_prompt(request):
         "Ne renvoie ni verso, ni HTML, ni images. Ne modifie aucun identifiant. "
         "Renvoie toutes les cartes du lot, chacune une seule fois, en JSON strict selon ce modèle "
         "(remplace seulement front et move_source_title). Si le recto est déjà correct, garde-le.\n"
+        "Chaque carte Basic ou Cloze doit avoir un recto non vide, même si son recto source est vide : "
+        "utilise seulement le contexte et le texte du cours pour formuler la question, sans rien inventer. "
+        "Un recto vide est permis uniquement pour une carte Occlusion ; conserve-le s’il est déjà vide.\n"
+        "Avant de renvoyer le JSON, vérifie le nombre de cartes, chaque identifiant et chaque recto.\n"
         + canonical(envelope)
         + "\n\nDONNÉES DU COURS :\n"
         + canonical(request)
@@ -214,7 +218,9 @@ def apply_corrections(cards, digest, request, states, text):
             or re.search(r"<[^>]+>|[\x00-\x08\x0b\x0c\x0e-\x1f]", front)
         ):
             raise ValueError(
-                "Recto attendu en texte simple non vide (4 000 caractères maximum)."
+                f"Carte {positions[ident] + 1} ({c['type']}, identifiant {ident}) : "
+                "recto attendu en texte simple (4 000 caractères maximum), "
+                "non vide sauf pour une Occlusion."
             )
         if type(entry["move_source_title"]) is not bool:
             raise ValueError("move_source_title doit être true ou false.")
