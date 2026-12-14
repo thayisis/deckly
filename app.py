@@ -524,15 +524,21 @@ if st.session_state.get("export_selection") != selection:
 # The optional verification counter is intentionally hidden from the UI.
 st.subheader("Exporter vers Anki")
 st.write(
-    f"**{plan['notes']} notes incluses → {plan['cards']} cartes Anki** · "
-    f"{len(plan['excluded'])} exclues — consultez le tableau de correction"
+    f"**{plan['notes']} notes incluses → {plan['cards']} cartes Anki**"
 )
+if plan["excluded"]:
+    excluded_numbers = ", ".join(str(e["index"] + 1) for e in plan["excluded"])
+    st.error(
+        f"### ⚠️ {len(plan['excluded'])} note(s) EXCLUE(S) DE L’EXPORT !\n\n"
+        f"**Cartes concernées : {excluded_numbers}.**\n\n"
+        "Ces notes ne seront pas importées dans Anki."
+    )
 if plan["warnings"]:
     st.warning(
         "Export avec avertissements : les contrôles automatiques ne garantissent pas la fidélité sémantique. Consultez le tableau de correction."
     )
 if plan["excluded"] or plan["warnings"]:
-    with st.expander("Afficher le tableau des problèmes potentiels", expanded=False):
+    with st.expander("Afficher le tableau des problèmes potentiels", expanded=bool(plan["excluded"])):
         st.dataframe(
         [
             {
@@ -566,7 +572,7 @@ st.caption(
 if st.button(
     "Exporter toutes les cartes en .apkg"
     if not plan["excluded"]
-    else "Exporter les cartes valides en .apkg",
+    else f"Exporter les cartes valides en .apkg ({len(plan['excluded'])} exclues)",
     disabled=not plan["included"],
 ):
     try:
