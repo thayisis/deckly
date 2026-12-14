@@ -163,23 +163,12 @@ if mode == "ChatGPT manuel (gratuit)":
     st.subheader("1. Préparer un lot pour ChatGPT")
     st.caption(
         "Aucune API ni connexion automatique. Le JSON contient les textes et les retraits, sans PDF ni images. "
-        "Copiez le prompt dans ChatGPT, puis collez sa réponse ici. Choisissez de petits lots si nécessaire. "
+        "Copiez le prompt dans ChatGPT, puis collez sa réponse ici. "
         "Les textes copiés seront partagés avec ChatGPT selon votre utilisation de ce service."
     )
-    first = st.number_input(
-        "Première carte du lot", min_value=1, max_value=len(cards), value=1, step=1
-    )
-    batch_size = st.number_input(
-        "Nombre de cartes du lot",
-        min_value=1,
-        max_value=len(cards),
-        value=min(20, len(cards)),
-        step=1,
-    )
+    st.caption(f"Toutes les cartes du document seront incluses ({len(cards)} cartes).")
     if st.button("Générer le JSON et le prompt"):
-        request, states = make_request(
-            cards, digest, range(first - 1, min(len(cards), first - 1 + batch_size))
-        )
+        request, states = make_request(cards, digest)
         st.session_state.exchange = dict(request=request, states=states)
         st.session_state.project_payload = None
         st.session_state.correction_notice = None
