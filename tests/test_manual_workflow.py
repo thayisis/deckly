@@ -443,3 +443,43 @@ def test_project_duplicate_archive_entries_are_rejected():
             archive.writestr("source.pdf", data)
     with pytest.raises(ValueError, match="répétées"):
         load_project(out.getvalue())
+
+
+def test_rewritten_front_keeps_existing_context_without_duplicating_it():
+    data, digest, cards, _, _ = setup()
+    cards[0]["context"] = ["Théorie de Bohr (1913)"]
+    cards[0]["front"] = "Théorie de Bohr (1913) — " + cards[0]["title_html"]
+    request, states = make_request(cards, digest, [0])
+    corrected, _ = apply(
+        cards, digest, request, states,
+        response(request, {0: "À quoi correspondent les niveaux discrets d’énergie ?"}),
+    )
+    assert corrected[0]["front"] == (
+        "Théorie de Bohr (1913) — À quoi correspondent les niveaux discrets d’énergie ?"
+    )
+    assert corrected[0]["context"] == ["Théorie de Bohr (1913)"]
+    assert corrected[0]["blocks"][-len(cards[0]["blocks"]):] == cards[0]["blocks"]
+    assert corrected[0]["media"] == cards[0]["media"]
+    assert fields_for(load_project(save_project(data, corrected))["cards"][0]) == fields_for(corrected[0])
+
+    explicit = "Théorie de Bohr (1913) — Quels sont les niveaux discrets ?"
+    corrected, _ = apply(cards, digest, request, states, response(request, {0: explicit}))
+    assert corrected[0]["front"] == explicit
+
+
+def test_context_guard_does_not_expose_a_cloze_answer():
+    from manual_workflow import retained_context
+
+    card = {"context": ["Énergie", "Théorie de Bohr"]}
+    assert retained_context(card, "Théorie de Bohr : {{c1::Énergie}}") == []
+    assert retained_context(card, "{{c1::Énergie}}") == ["Théorie de Bohr"]
+    assert retained_context(card, "") == []
+
+
+def test_prompt_requests_context_from_body_without_rewriting_it():
+    _, _, _, request, _ = setup()
+    prompt = chatgpt_prompt(request)
+    assert "TOUTES LES MATIÈRES" in prompt
+    assert "source_title ET lines" in prompt
+    assert "Théorie de Bohr (1913) — À quoi correspondent" in prompt
+    assert "Ne renvoie ni verso" in prompt
