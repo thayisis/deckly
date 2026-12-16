@@ -120,7 +120,7 @@ def duplicate_cloze(card, with_masks):
     return result
 
 
-def editor(card, token, key):
+def editor(card, token, key, ack=None):
     import streamlit.components.v1 as components
     component = components.declare_component(
         "deckly_cloze_editor", path=str(Path(__file__).with_name("cloze_editor")))
@@ -131,4 +131,4 @@ def editor(card, token, key):
             fields.append(dict(key=field["key"], label=field["label"], plain=plain, spans=spans))
         except ValueError as exc:
             fields.append(dict(key=field["key"], label=field["label"], error=str(exc)))
-    return component(fields=fields, token=token, default=None, key=key)
+    return component(fields=fields, token=token, ack=ack, default=None, key=key)
