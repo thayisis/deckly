@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:4px;color:inherit}
+label{display:block;margin:8px 0 4px}select,button,input,textarea{font:inherit;box-sizing:border-box;padding:8px;border:1px solid #999;border-radius:8px;background:transparent;color:inherit}
+textarea{width:100%;min-height:110px;resize:vertical;white-space:pre-wrap;user-select:text;-webkit-user-select:text}
+button{cursor:pointer;margin:4px 4px 4px 0}button:disabled{opacity:.5;cursor:default}
+#fields{width:100%}#number{width:90px}#masks>div{border-top:1px solid #aaa;padding:8px 0;overflow-wrap:anywhere}#masks input{width:85px}p{margin:8px 0}#status{font-size:14px}
+@media(prefers-color-scheme:dark){body{color:#eee}select option{color:#111}}
+</style></head><body>
+<label for="fields">Passage à modifier</label><select id="fields"></select>
+<p>Sélectionne les mots à masquer (appui long sur iPad), puis choisis le numéro du groupe. Les clozes du même groupe seront masquées ensemble.</p>
+<textarea id="plain" aria-label="Texte à sélectionner" readonly spellcheck="false"></textarea>
+<p id="selection" aria-live="polite"></p>
+<label for="number">Groupe Cloze</label><input id="number" type="number" min="1" step="1" value="1">
+<button id="add">Créer une cloze</button>
+<p><strong>Clozes existantes dans ce passage</strong></p><div id="masks"></div>
+<p id="status" role="status"></p>
+<script>
+const $=id=>document.getElementById(id);
+let args=null, field=null, selection=null, busy=false;
+function post(type, extra={}){parent.postMessage({isStreamlitMessage:true,type,...extra},"*");}
+function height(){post("streamlit:setFrameHeight",{height:document.body.scrollHeight+12});}
+function status(s){$("status").textContent=s;height();}
+function emit(action, extra){if(busy)return;busy=true;post("streamlit:setComponentValue",{value:{token:args.token,field:field.key,action,...extra},dataType:"json"});status("Enregistrement…");}
+function validNumber(input){const n=Number(input.value);return Number.isSafeInteger(n)&&n>=1?n:null;}
+function selectionChanged(){
+ const t=$("plain"); if(!field||field.error||t.selectionStart===t.selectionEnd)return;
+ const start=Array.from(t.value.slice(0,t.selectionStart)).length,end=Array.from(t.value.slice(0,t.selectionEnd)).length;
+ selection={start,end};$("selection").textContent="Sélection : "+Array.from(t.value).slice(start,end).join("");height();
+}
+for(const ev of ["select","mouseup","touchend","keyup","pointerup"])$("plain").addEventListener(ev,selectionChanged);
+document.addEventListener("selectionchange",()=>{if(document.activeElement===$("plain"))selectionChanged();});
+$("add").addEventListener("click",()=>{
+ if(!selection){status("Sélectionne d’abord du texte.");return;}
+ const n=validNumber($("number"));if(n===null){status("Numéro de groupe invalide.");return;}
+ if(field.spans.some(s=>selection.start<s.end&&selection.end>s.start)){status("Une cloze existe déjà sur cette sélection. Supprime-la avant de modifier ses limites.");return;}
+ emit("add",{...selection,number:n});
+});
+function draw(){
+ field=args.fields.find(f=>f.key===$("fields").value)||args.fields[0];selection=null;busy=false;
+ $("plain").value=field.plain||"";$("plain").disabled=!!field.error;
+ $("add").disabled=!!field.error;$("selection").textContent="";$("masks").replaceChildren();
+ if(field.error){status(field.error);return;}
+ const chars=Array.from(field.plain);
+ if(!field.spans.length)$("masks").textContent="Aucune cloze dans ce passage.";
+ field.spans.forEach((s,i)=>{
+  const row=document.createElement("div"),name=document.createElement("div");
+  name.textContent="C"+s.number+" — "+chars.slice(s.start,s.end).join("")+(s.hint===null?"":" (indice : "+s.hint+")");
+  const input=document.createElement("input");input.type="number";input.min="1";input.step="1";input.value=s.number;input.setAttribute("aria-label","Groupe de la cloze "+(i+1));
+  const change=document.createElement("button");change.textContent="Changer le groupe";change.onclick=()=>{const n=validNumber(input);if(n===null){status("Numéro invalide.");return;}emit("renumber",{index:i,number:n});};
+  const remove=document.createElement("button");remove.textContent="Supprimer";remove.onclick=()=>emit("remove",{index:i});
+  row.append(name,input,change,remove);$("masks").append(row);
+ });
+ status("");
+}
+$("fields").onchange=draw;
+window.addEventListener("message",e=>{
+ if(e.source!==parent||e.data.type!=="streamlit:render")return;
+ const prev=$("fields").value;args=e.data.args;
+ $("fields").replaceChildren();
+ args.fields.forEach(f=>{const o=document.createElement("option");o.value=f.key;o.textContent=f.label+(f.spans?.length?" ("+f.spans.length+")":"");$("fields").append(o);});
+ if(args.fields.some(f=>f.key===prev))$("fields").value=prev;
+ draw();
+});
+post("streamlit:componentReady",{apiVersion:1});height();
+new ResizeObserver(height).observe(document.body);
+</script></body></html>
