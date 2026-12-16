@@ -291,19 +291,31 @@ if cloze_mode and card["type"] == "CARTE CLOZE":
     st.subheader("Créer et modifier les clozes")
     st.caption("Sélectionne le texte ; les changements sont enregistrés dans le projet en cours.")
     token = f"{input_id}:{index}:{revision}"
-    event = cloze_editor(card, token, key=f"cloze_editor_{input_id}_{index}")
-    try:
-        updated = apply_cloze_event(card, event, token)
-        if updated != card:
-            st.session_state.edits[index] = updated
-            st.session_state.revisions[index] = revision + 1
-            validated.discard(index)
-            st.session_state.apkg = None
-            st.session_state.bundle = None
-            st.session_state.project_payload = None
-            st.rerun()
-    except (ValueError, KeyError, TypeError) as error:
-        st.error(str(error))
+    ack_key = f"cloze_ack_{input_id}_{index}"
+    ack = st.session_state.get(ack_key)
+    event = cloze_editor(card, token, key=f"cloze_editor_{input_id}_{index}", ack=ack)
+    if isinstance(event, dict) and isinstance(event.get("event_id"), str) and (
+        not ack or event["event_id"] != ack["event_id"]
+    ):
+        try:
+            if event.get("token") != token:
+                raise ValueError("Cette carte a changé. Sélectionne à nouveau le texte.")
+            updated = apply_cloze_event(card, event, token)
+            if updated != card:
+                st.session_state.edits[index] = updated
+                st.session_state.revisions[index] = revision + 1
+                validated.discard(index)
+                st.session_state.apkg = None
+                st.session_state.bundle = None
+                st.session_state.project_payload = None
+                if st.session_state.get("cloze_missing_only") and cloze_numbers(fields_for(updated)[0]):
+                    st.session_state.pending_duplicate = index
+            messages = {"add": "Cloze créée et enregistrée.", "remove": "Cloze supprimée.", "renumber": "Groupe enregistré."}
+            message = messages.get(event.get("action"), "Modification enregistrée.")
+        except (ValueError, KeyError, TypeError) as error:
+            message = "Modification refusée : " + str(error)
+        st.session_state[ack_key] = dict(event_id=event["event_id"], message=message)
+        st.rerun()
     if not cloze_numbers(fields_for(card)[0]):
         st.warning("Cette carte n’a pas de suppression Cloze valide. Elle reste exclue de l’export.")
     a_copy, b_copy = st.columns(2)
