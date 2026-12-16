@@ -105,8 +105,10 @@ def _load(payload):
                 ):
                     raise ValueError("Identité ou origine de copie invalide.")
                 original = copy.deepcopy(originals[source])
-                if original["type"] != "CARTE OCCLUSION" or not original.get("io", {}).get("canvas"):
-                    raise ValueError("Seules les occlusions avec image peuvent être copiées.")
+                if original["type"] != "CARTE CLOZE" and (
+                    original["type"] != "CARTE OCCLUSION" or not original.get("io", {}).get("canvas")
+                ):
+                    raise ValueError("Seules les clozes et les occlusions avec image peuvent être copiées.")
                 original.update(id=ident, duplicate_of=source)
             seen_ids.add(original["id"])
             if (
@@ -261,8 +263,13 @@ def _load(payload):
                     canonical(dict(document_id=digest, states=states)).encode()
                 ).hexdigest()
                 or any(
-                    set(e)
-                    != {"id", "type", "front", "source_title", "context", "lines"}
+                    set(e) not in (
+                        {"id", "type", "front", "source_title", "context", "lines"},
+                        {"id", "type", "front", "source_title", "context", "lines", "cloze_text"},
+                    )
+                    or ("cloze_text" in e and (
+                        e["type"] != "CARTE CLOZE" or not isinstance(e["cloze_text"], str)
+                    ))
                     for e in req["cards"]
                 )
             ):
