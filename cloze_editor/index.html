@@ -2,46 +2,101 @@
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:4px;color:inherit}
-label{display:block;margin:8px 0 4px}select,button,input,textarea{font:inherit;box-sizing:border-box;padding:8px;border:1px solid #999;border-radius:8px;background:transparent;color:inherit}
-textarea{width:100%;min-height:110px;resize:vertical;white-space:pre-wrap;user-select:text;-webkit-user-select:text}
-button{cursor:pointer;margin:4px 4px 4px 0}button:disabled{opacity:.5;cursor:default}
-#fields{width:100%}#number{width:90px}#masks>div{border-top:1px solid #aaa;padding:8px 0;overflow-wrap:anywhere}#masks input{width:85px}p{margin:8px 0}#status{font-size:14px}
+label{display:block;margin:8px 0 4px}select,button,input{font:inherit;box-sizing:border-box;padding:8px;border:1px solid #999;border-radius:8px;background:transparent;color:inherit}
+button{cursor:pointer;margin:4px 4px 4px 0;min-height:44px}button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true]{border:2px solid currentColor;font-weight:bold}
+#fields{width:100%}#number{width:90px}#masks>div{border-top:1px solid #aaa;padding:8px 0;overflow-wrap:anywhere}#masks input{width:85px}p{margin:8px 0}#status{font-size:14px;min-height:2em}
+#plain{border:1px solid #999;border-radius:8px;padding:12px;min-height:65px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:2.1;touch-action:pan-y;-webkit-user-select:none;user-select:none}
+#plain[data-mode=native]{-webkit-user-select:text;user-select:text;touch-action:auto}
+#plain[data-mode=tap] .word{cursor:pointer}
+.word[data-selected=true]{outline:1px solid currentColor;border-radius:3px;text-decoration:underline}
+#selection{min-height:3em;overflow-wrap:anywhere}
 @media(prefers-color-scheme:dark){body{color:#eee}select option{color:#111}}
-</style></head><body>
+</style></head><body><main>
 <label for="fields">Passage à modifier</label><select id="fields"></select>
-<p>Sélectionne les mots à masquer (appui long sur iPad), puis choisis le numéro du groupe. Les clozes du même groupe seront masquées ensemble.</p>
-<textarea id="plain" aria-label="Texte à sélectionner" readonly spellcheck="false"></textarea>
-<p id="selection" aria-live="polite"></p>
+<div role="toolbar" aria-label="Mode de sélection">
+<button id="tap" aria-pressed="true">Sélectionner</button><button id="native" aria-pressed="false">Sélection libre</button><button id="pan" aria-pressed="false">Défiler</button>
+</div>
+<p id="help">Touche le premier mot, puis le dernier (un seul appui suffit pour un mot). Fais glisser pour défiler, sans créer de sélection.</p>
+<div id="plain" data-mode="tap" aria-label="Texte à sélectionner"></div>
+<p id="selection" aria-live="polite">Aucune sélection.</p>
+<button id="clear" disabled>Effacer la sélection</button>
 <label for="number">Groupe Cloze</label><input id="number" type="number" min="1" step="1" value="1">
-<button id="add">Créer une cloze</button>
+<button id="add" disabled>Créer une cloze</button>
 <p><strong>Clozes existantes dans ce passage</strong></p><div id="masks"></div>
-<p id="status" role="status"></p>
-<script>
+<p id="status" role="status" aria-live="polite"></p>
+</main><script>
 const $=id=>document.getElementById(id);
-let args=null, field=null, selection=null, busy=false;
+let args=null, field=null, selection=null, anchor=null, busy=false, pending=null, mode="tap", gesture=null, seq=0, lastHeight=0, resizeQueued=false;
+const instance=globalThis.crypto?.randomUUID?.()||Date.now()+"-"+Math.random();
 function post(type, extra={}){parent.postMessage({isStreamlitMessage:true,type,...extra},"*");}
-function height(){post("streamlit:setFrameHeight",{height:document.body.scrollHeight+12});}
+function height(){if(resizeQueued)return;resizeQueued=true;requestAnimationFrame(()=>{resizeQueued=false;const h=Math.ceil(document.querySelector("main").getBoundingClientRect().height)+12;if(h!==lastHeight){lastHeight=h;post("streamlit:setFrameHeight",{height:h});}});}
 function status(s){$("status").textContent=s;height();}
-function emit(action, extra){if(busy)return;busy=true;post("streamlit:setComponentValue",{value:{token:args.token,field:field.key,action,...extra},dataType:"json"});status("Enregistrement…");}
+function emit(action, extra){if(busy||!args||!field)return;busy=true;pending=instance+":"+(++seq);syncButtons();post("streamlit:setComponentValue",{value:{token:args.token,event_id:pending,field:field.key,action,...extra},dataType:"json"});status("Enregistrement…");}
 function validNumber(input){const n=Number(input.value);return Number.isSafeInteger(n)&&n>=1?n:null;}
-function selectionChanged(){
- const t=$("plain"); if(!field||field.error||t.selectionStart===t.selectionEnd)return;
- const start=Array.from(t.value.slice(0,t.selectionStart)).length,end=Array.from(t.value.slice(0,t.selectionEnd)).length;
- selection={start,end};$("selection").textContent="Sélection : "+Array.from(t.value).slice(start,end).join("");height();
+function syncButtons(){
+ $("add").disabled=busy||!selection||mode==="pan"||!!field?.error;
+ $("clear").disabled=busy||!selection;
+ $("fields").disabled=busy;
+ $("number").disabled=busy;
+ for(const b of document.querySelectorAll("#masks button,#masks input"))b.disabled=busy;
 }
-for(const ev of ["select","mouseup","touchend","keyup","pointerup"])$("plain").addEventListener(ev,selectionChanged);
-document.addEventListener("selectionchange",()=>{if(document.activeElement===$("plain"))selectionChanged();});
+function showSelection(){
+ const chars=Array.from(field?.plain||"");
+ $("selection").textContent=selection?"Sélection : "+chars.slice(selection.start,selection.end).join(""):"Aucune sélection.";
+ for(const w of $("plain").querySelectorAll(".word"))w.dataset.selected=String(!!selection&&Number(w.dataset.start)<selection.end&&Number(w.dataset.end)>selection.start);
+ syncButtons();height();
+}
+function resetSelection(){selection=null;anchor=null;window.getSelection()?.removeAllRanges();showSelection();}
+function setMode(m){mode=m;gesture=null;for(const id of ["tap","native","pan"])$(id).setAttribute("aria-pressed",String(id===m));$("plain").dataset.mode=m;
+ $("help").textContent=m==="tap"?"Touche le premier mot, puis le dernier (un seul appui suffit pour un mot). Fais glisser pour défiler, sans créer de sélection.":m==="native"?"Sélectionne précisément le texte avec les poignées de sélection. Le passage sélectionné reste mémorisé quand tu touches le bouton.":"Fais défiler librement. Aucun geste ne modifie les clozes.";
+ syncButtons();height();
+}
+for(const id of ["tap","native","pan"])$(id).onclick=()=>setMode(id);
+$("clear").onclick=resetSelection;
+function captureNative(){
+ if(mode!=="native"||!field||field.error||busy)return;
+ const s=window.getSelection(),root=$("plain");
+ if(!s||s.rangeCount===0||s.isCollapsed)return;
+ const range=s.getRangeAt(0);
+ if(!root.contains(range.startContainer)||!root.contains(range.endContainer))return;
+ const before=document.createRange();before.selectNodeContents(root);before.setEnd(range.startContainer,range.startOffset);
+ const start=Array.from(before.toString()).length,end=start+Array.from(range.toString()).length;
+ if(start<end&&end<=Array.from(field.plain).length){selection={start,end};anchor=null;showSelection();}
+}
+document.addEventListener("selectionchange",captureNative);
+$("plain").addEventListener("pointerup",captureNative);
+$("plain").addEventListener("touchend",()=>setTimeout(captureNative,0),{passive:true});
+function tapWord(w){if(!w||busy||mode!=="tap")return;const start=Number(w.dataset.start),end=Number(w.dataset.end);
+ if(!anchor){anchor={start,end};selection={start,end};}
+ else{selection={start:Math.min(anchor.start,start),end:Math.max(anchor.end,end)};anchor=null;}
+ showSelection();
+}
+$("plain").addEventListener("pointerdown",e=>{if(mode!=="tap"||busy||!e.isPrimary||e.button!==0)return;const w=e.target.closest(".word");if(w)gesture={id:e.pointerId,x:e.clientX,y:e.clientY,w,moved:false};});
+$("plain").addEventListener("pointermove",e=>{if(gesture?.id===e.pointerId&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>9)gesture.moved=true;});
+$("plain").addEventListener("pointercancel",()=>{gesture=null;});
+$("plain").addEventListener("pointerup",e=>{if(!gesture||gesture.id!==e.pointerId)return;const g=gesture;gesture=null;if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<=9&&e.target.closest(".word")===g.w)tapWord(g.w);});
+$("plain").addEventListener("keydown",e=>{if(mode==="tap"&&(e.key==="Enter"||e.key===" ")){const w=e.target.closest(".word");if(w){e.preventDefault();tapWord(w);}}});
+$("add").addEventListener("pointerdown",()=>captureNative());
 $("add").addEventListener("click",()=>{
- if(!selection){status("Sélectionne d’abord du texte.");return;}
+ captureNative();if(!selection){status("Sélectionne d’abord du texte.");return;}
  const n=validNumber($("number"));if(n===null){status("Numéro de groupe invalide.");return;}
  if(field.spans.some(s=>selection.start<s.end&&selection.end>s.start)){status("Une cloze existe déjà sur cette sélection. Supprime-la avant de modifier ses limites.");return;}
+ const value=Array.from(field.plain).slice(selection.start,selection.end).join("");
+ if(!value.trim()){status("Sélection vide.");return;}
  emit("add",{...selection,number:n});
 });
 function draw(){
- field=args.fields.find(f=>f.key===$("fields").value)||args.fields[0];selection=null;busy=false;
- $("plain").value=field.plain||"";$("plain").disabled=!!field.error;
- $("add").disabled=!!field.error;$("selection").textContent="";$("masks").replaceChildren();
- if(field.error){status(field.error);return;}
+ field=args.fields.find(f=>f.key===$("fields").value)||args.fields[0];selection=null;anchor=null;gesture=null;
+ $("plain").replaceChildren();$("masks").replaceChildren();
+ if(field.error){$("plain").textContent=field.error;showSelection();return;}
+ let offset=0;
+ for(const part of field.plain.match(/\s+|\S+/gu)||[]){
+   const length=Array.from(part).length;
+   if(/^\s+$/u.test(part))$("plain").append(document.createTextNode(part));
+   else{const span=document.createElement("span");span.className="word";span.tabIndex=0;span.dataset.start=offset;span.dataset.end=offset+length;span.textContent=part;$("plain").append(span);}
+   offset+=length;
+ }
  const chars=Array.from(field.plain);
  if(!field.spans.length)$("masks").textContent="Aucune cloze dans ce passage.";
  field.spans.forEach((s,i)=>{
@@ -52,17 +107,25 @@ function draw(){
   const remove=document.createElement("button");remove.textContent="Supprimer";remove.onclick=()=>emit("remove",{index:i});
   row.append(name,input,change,remove);$("masks").append(row);
  });
- status("");
+ showSelection();
 }
-$("fields").onchange=draw;
+$("fields").onchange=()=>{draw();status("");};
 window.addEventListener("message",e=>{
- if(e.source!==parent||e.data.type!=="streamlit:render")return;
- const prev=$("fields").value;args=e.data.args;
- $("fields").replaceChildren();
- args.fields.forEach(f=>{const o=document.createElement("option");o.value=f.key;o.textContent=f.label+(f.spans?.length?" ("+f.spans.length+")":"");$("fields").append(o);});
- if(args.fields.some(f=>f.key===prev))$("fields").value=prev;
- draw();
+ if(e.source!==parent||e.data?.type!=="streamlit:render")return;
+ const next=e.data.args,prev=$("fields").value,changed=!args||args.token!==next.token;
+ const ack=next.ack;
+ args=next;
+ if(changed){
+  $("fields").replaceChildren();
+  args.fields.forEach(f=>{const o=document.createElement("option");o.value=f.key;o.textContent=f.label+(f.spans?.length?" ("+f.spans.length+")":"");$("fields").append(o);});
+  if(args.fields.some(f=>f.key===prev))$("fields").value=prev;
+  else if(args.fields[0]?.plain?.trim()===""&&args.fields.length>1)$("fields").value=args.fields[1].key;
+  draw();
+ }
+ if(ack&&ack.event_id===pending){busy=false;pending=null;syncButtons();status(ack.message);}
+ else if(changed&&!pending){busy=false;syncButtons();if(ack)status(ack.message);}
+ document.body.dataset.ready="true";height();
 });
 post("streamlit:componentReady",{apiVersion:1});height();
-new ResizeObserver(height).observe(document.body);
+new ResizeObserver(height).observe(document.querySelector("main"));
 </script></body></html>
