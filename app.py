@@ -19,6 +19,7 @@ from engine import (
 from exporter import build_apkg, export_plan, export_reason, source_bundle, fields_for
 from exporter import cloze_numbers
 from cloze_preview import preview_cloze
+from cloze_manager import editor as cloze_editor, apply_event as apply_cloze_event, duplicate_cloze
 from manual_workflow import (
     make_request,
     chatgpt_prompt,
@@ -228,30 +229,52 @@ io_indices = [
     i for i in display_indices
     if cards[i]["type"] == "CARTE OCCLUSION" and cards[i].get("io", {}).get("canvas")
 ]
+cloze_indices = [i for i in display_indices if cards[i]["type"] == "CARTE CLOZE"]
 pending = st.session_state.pop("pending_duplicate", None)
 if pending is not None:
     st.session_state[f"select_{digest}"] = pending
-io_mode = st.toggle("Gérer les occlusions", disabled=not io_indices, key="io_mode")
+    if cards[pending]["type"] == "CARTE CLOZE":
+        st.session_state["cloze_missing_only"] = False
+
+def exclusive_mode(own, other):
+    if st.session_state.get(own):
+        st.session_state[other] = False
+
+io_mode = st.toggle("Gérer les occlusions", disabled=not io_indices, key="io_mode",
+                    on_change=exclusive_mode, args=("io_mode", "cloze_mode"))
+cloze_mode = st.toggle("Gérer les clozes", disabled=not cloze_indices, key="cloze_mode",
+                       on_change=exclusive_mode, args=("cloze_mode", "io_mode"))
+active_indices = display_indices
+mode_label = None
 if io_mode and io_indices:
-    selected = st.session_state.get(f"select_{digest}", io_indices[0])
-    if selected not in io_indices:
-        st.session_state[f"select_{digest}"] = io_indices[0]
-    position = io_indices.index(st.session_state[f"select_{digest}"])
+    active_indices, mode_label = io_indices, "Occlusion"
+elif cloze_mode and cloze_indices:
+    mode_label = "Cloze"
+    missing = [i for i in cloze_indices if not cloze_numbers(fields_for(cards[i])[0])]
+    only_missing = st.checkbox(f"Clozes à compléter ({len(missing)})", key="cloze_missing_only")
+    active_indices = missing if only_missing else cloze_indices
+    if not active_indices:
+        st.success("Toutes les cartes Cloze contiennent une suppression valide.")
+        active_indices = cloze_indices
+if st.session_state.get(f"select_{digest}") not in active_indices:
+    st.session_state[f"select_{digest}"] = active_indices[0]
+if mode_label:
+    position = active_indices.index(st.session_state[f"select_{digest}"])
     a, b, c = st.columns([1, 2, 1])
     with a:
         if st.button("← Précédente", disabled=position == 0):
-            st.session_state[f"select_{digest}"] = io_indices[position - 1]
+            st.session_state[f"select_{digest}"] = active_indices[position - 1]
             st.rerun()
     with b:
-        st.caption(f"Occlusion {position + 1} / {len(io_indices)}")
+        st.caption(f"{mode_label} {position + 1} / {len(active_indices)}")
     with c:
-        if st.button("Suivante →", disabled=position == len(io_indices) - 1):
-            st.session_state[f"select_{digest}"] = io_indices[position + 1]
+        if st.button("Suivante →", disabled=position == len(active_indices) - 1):
+            st.session_state[f"select_{digest}"] = active_indices[position + 1]
             st.rerun()
 
 index = st.selectbox(
     "Choisir une carte",
-    io_indices if io_mode and io_indices else display_indices,
+    active_indices,
     format_func=lambda i, reviewed=frozenset(validated): (
         f"{'✓ ' if i in reviewed else ''}{i + 1} · "
         f"{'Copie de ' + str(cards[i]['duplicate_of'] + 1) + ' · ' if 'duplicate_of' in cards[i] else ''}"
@@ -264,6 +287,41 @@ revision = st.session_state.revisions.get(index, 0)
 prefix = f"{digest}_{index}_{revision}"
 if uploaded.name.lower().endswith(".zip"):
     prefix += "_" + input_id[:12]
+if cloze_mode and card["type"] == "CARTE CLOZE":
+    st.subheader("Créer et modifier les clozes")
+    st.caption("Sélectionne le texte ; les changements sont enregistrés dans le projet en cours.")
+    token = f"{input_id}:{index}:{revision}"
+    event = cloze_editor(card, token, key=f"cloze_editor_{input_id}_{index}")
+    try:
+        updated = apply_cloze_event(card, event, token)
+        if updated != card:
+            st.session_state.edits[index] = updated
+            st.session_state.revisions[index] = revision + 1
+            validated.discard(index)
+            st.session_state.apkg = None
+            st.session_state.bundle = None
+            st.session_state.project_payload = None
+            st.rerun()
+    except (ValueError, KeyError, TypeError) as error:
+        st.error(str(error))
+    if not cloze_numbers(fields_for(card)[0]):
+        st.warning("Cette carte n’a pas de suppression Cloze valide. Elle reste exclue de l’export.")
+    a_copy, b_copy = st.columns(2)
+    with a_copy:
+        empty_cloze = st.button("Dupliquer sans les clozes", key="duplicate_cloze_empty_" + prefix)
+    with b_copy:
+        masked_cloze = st.button("Dupliquer avec les clozes", key="duplicate_cloze_masked_" + prefix)
+    if empty_cloze or masked_cloze:
+        try:
+            duplicate = duplicate_cloze(card, with_masks=masked_cloze)
+            st.session_state.cards = [*st.session_state.cards, duplicate]
+            st.session_state.pending_duplicate = len(cards)
+            st.session_state.apkg = None
+            st.session_state.bundle = None
+            st.session_state.project_payload = None
+            st.rerun()
+        except (ValueError, TypeError) as error:
+            st.error(str(error))
 zoom = st.slider("Zoom du PDF original", 1.0, 4.0, 2.0, 0.25)
 left, right = st.columns(2)
 with left:
