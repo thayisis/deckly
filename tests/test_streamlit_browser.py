@@ -175,3 +175,53 @@ def test_draw_review_download_and_invalidate_in_actual_streamlit(local_app, tmp_
             expect(button).to_be_disabled()
         finally:
             browser.close()
+
+
+
+def test_cloze_touch_create_scroll_renumber_remove(local_app, tmp_path):
+    """Touch interaction through the real iframe and Python component bridge."""
+    from playwright.sync_api import sync_playwright, expect
+
+    with sync_playwright() as pw:
+        executable = shutil.which("chromium") or pw.chromium.executable_path
+        if not Path(executable).exists():
+            pytest.skip("Chromium unavailable")
+        browser = pw.chromium.launch(executable_path=executable, headless=True,
+                                      args=["--no-sandbox", "--disable-dev-shm-usage"])
+        try:
+            page = browser.new_page(viewport={"width": 950, "height": 1100},
+                                    has_touch=True, is_mobile=True)
+            doc = fitz.open()
+            source = doc.new_page()
+            source.insert_text((40, 40), "CARTE CLOZE")
+            source.insert_text((40, 70), "La vitesse de propagation change.")
+            path = tmp_path / "cloze.pdf"
+            path.write_bytes(doc.tobytes())
+            page.goto(local_app)
+            page.locator("input[type=file]").set_input_files(path)
+            page.get_by_text("Gérer les clozes", exact=True).click()
+            frame = page.frame_locator('iframe[title*="deckly_cloze_editor"]')
+            frame.locator("body[data-ready=true]").wait_for(timeout=20000)
+            words = frame.locator("#plain .word")
+            expect(words.filter(has_text="vitesse")).to_have_count(1)
+            word = words.filter(has_text="vitesse")
+            frame.locator("#pan").tap()
+            word.tap()
+            expect(frame.locator("#selection")).to_have_text("Aucune sélection.")
+            expect(frame.locator("#add")).to_be_disabled()
+            frame.locator("#tap").tap()
+            word.tap()
+            expect(frame.locator("#selection")).to_have_text("Sélection : vitesse")
+            frame.locator("#add").tap()
+            expect(frame.locator("#masks")).to_contain_text("C1 — vitesse", timeout=20000)
+            expect(frame.locator("#status")).to_contain_text("Cloze créée", timeout=20000)
+            export = page.get_by_role("button", name="Exporter les cartes valides en .apkg", exact=False)
+            expect(export).to_be_enabled()
+            frame.locator("#masks input").fill("2")
+            frame.get_by_role("button", name="Changer le groupe").tap()
+            expect(frame.locator("#masks")).to_contain_text("C2 — vitesse", timeout=20000)
+            frame.get_by_role("button", name="Supprimer", exact=True).tap()
+            expect(frame.locator("#masks")).to_contain_text("Aucune cloze", timeout=20000)
+            expect(export).to_be_disabled()
+        finally:
+            browser.close()
