@@ -74,6 +74,20 @@ def test_draw_review_download_and_invalidate_in_actual_streamlit(local_app, tmp_
         )
         try:
             page = browser.new_page(viewport={"width": 1100, "height": 1000})
+            # Simulate the OS share API; real iPadOS share-sheet behavior is device-specific.
+            page.add_init_script("""() => {
+                Object.defineProperty(navigator, "canShare", {configurable: true,
+                    value: data => data.files?.length === 1 && data.files[0].name.endsWith(".apkg")});
+                Object.defineProperty(navigator, "share", {configurable: true,
+                    value: async data => {
+                        const file = data.files[0];
+                        const bytes = new Uint8Array(await file.arrayBuffer());
+                        let binary = "";
+                        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+                        window.top.decklyShared = {name: file.name, type: file.type,
+                            data: btoa(binary)};
+                    }});
+            }""")
             doc = fitz.open()
             source = doc.new_page()
             source.insert_text((40, 40), "CARTE OCCLUSION")
@@ -118,6 +132,19 @@ def test_draw_review_download_and_invalidate_in_actual_streamlit(local_app, tmp_
                 link.click()
             downloaded.value.save_as(tmp_path / "download.apkg")
             assert (tmp_path / "download.apkg").read_bytes()[:2] == b"PK"
+            # Share the exact verified archive, not a URL or regenerated package.
+            import base64
+            share_button = page.frame_locator('iframe[srcdoc*="share-anki"]').locator("#share-anki")
+            expect(share_button).to_be_enabled(timeout=15000)
+            original_url = page.url
+            share_button.click()
+            page.wait_for_function("() => !!window.decklyShared")
+            shared = page.evaluate("window.decklyShared")
+            assert shared["name"] == "anki_studio.apkg"
+            assert shared["type"] == "application/octet-stream"
+            assert base64.b64decode(shared["data"]) == (tmp_path / "download.apkg").read_bytes()
+            assert page.url == original_url
+            expect(link).to_be_visible()
             with zipfile.ZipFile(tmp_path / "download.apkg") as archive:
                 assert archive.testzip() is None
 
