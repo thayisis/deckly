@@ -230,9 +230,14 @@ io_indices = [
     if cards[i]["type"] == "CARTE OCCLUSION" and cards[i].get("io", {}).get("canvas")
 ]
 cloze_indices = [i for i in display_indices if cards[i]["type"] == "CARTE CLOZE"]
+# Keep navigation in non-widget state: Streamlit can recreate a selectbox
+# when its formatted labels or options change (e.g. editing a Cloze title).
+selection_key = f"selected_card_{input_id}"
+if selection_key not in st.session_state:
+    st.session_state[selection_key] = st.session_state.get(f"select_{digest}", display_indices[0])
 pending = st.session_state.pop("pending_duplicate", None)
 if pending is not None:
-    st.session_state[f"select_{digest}"] = pending
+    st.session_state[selection_key] = pending
     if cards[pending]["type"] == "CARTE CLOZE":
         st.session_state["cloze_missing_only"] = False
 
@@ -256,31 +261,51 @@ elif cloze_mode and cloze_indices:
     if not active_indices:
         st.success("Toutes les cartes Cloze contiennent une suppression valide.")
         active_indices = cloze_indices
-if st.session_state.get(f"select_{digest}") not in active_indices:
-    st.session_state[f"select_{digest}"] = active_indices[0]
+if st.session_state[selection_key] not in active_indices:
+    st.session_state[selection_key] = active_indices[0]
 if mode_label:
-    position = active_indices.index(st.session_state[f"select_{digest}"])
+    position = active_indices.index(st.session_state[selection_key])
     a, b, c = st.columns([1, 2, 1])
     with a:
         if st.button("← Précédente", disabled=position == 0):
-            st.session_state[f"select_{digest}"] = active_indices[position - 1]
+            st.session_state[selection_key] = active_indices[position - 1]
             st.rerun()
     with b:
         st.caption(f"{mode_label} {position + 1} / {len(active_indices)}")
     with c:
         if st.button("Suivante →", disabled=position == len(active_indices) - 1):
-            st.session_state[f"select_{digest}"] = active_indices[position + 1]
+            st.session_state[selection_key] = active_indices[position + 1]
             st.rerun()
 
-index = st.selectbox(
+def persistent_selectbox(label, options, state_key, format_func=str):
+    """Preserve the selected value even when Streamlit rebuilds the widget."""
+    labels = {value: format_func(value) for value in options}
+    signature = hashlib.sha256(repr(list(labels.items())).encode()).hexdigest()[:20]
+    widget_key = f"{state_key}_widget_{signature}"
+    if st.session_state.get(state_key) not in options:
+        st.session_state[state_key] = options[0]
+    if st.session_state.get(widget_key) != st.session_state[state_key]:
+        st.session_state[widget_key] = st.session_state[state_key]
+
+    def remember_selection():
+        value = st.session_state.get(widget_key)
+        if value in options:
+            st.session_state[state_key] = value
+
+    value = st.selectbox(label, options, index=None, format_func=labels.__getitem__,
+                         key=widget_key, on_change=remember_selection)
+    return value if value in options else st.session_state[state_key]
+
+
+index = persistent_selectbox(
     "Choisir une carte",
     active_indices,
+    selection_key,
     format_func=lambda i, reviewed=frozenset(validated): (
         f"{'✓ ' if i in reviewed else ''}{i + 1} · "
         f"{'Copie de ' + str(cards[i]['duplicate_of'] + 1) + ' · ' if 'duplicate_of' in cards[i] else ''}"
         f"{' — '.join(cards[i]['context'] + [cards[i]['title']])[:90] or ('[Occlusion sans titre]' if cards[i]['type'] == 'CARTE OCCLUSION' else '[Titre à renseigner]')}"
     ),
-    key=f"select_{digest}",
 )
 card = cards[index]
 revision = st.session_state.revisions.get(index, 0)
@@ -310,6 +335,8 @@ if cloze_mode and card["type"] == "CARTE CLOZE":
                 st.session_state.project_payload = None
                 if st.session_state.get("cloze_missing_only") and cloze_numbers(fields_for(updated)[0]):
                     st.session_state.pending_duplicate = index
+            if event.get("action") == "renumber" and event.get("number") in cloze_numbers(fields_for(updated)[0]):
+                st.session_state[f"preview_group_{input_id}_{index}"] = event["number"]
             messages = {"add": "Cloze créée et enregistrée.", "remove": "Cloze supprimée.", "renumber": "Groupe enregistré."}
             message = messages.get(event.get("action"), "Modification enregistrée.")
         except (ValueError, KeyError, TypeError) as error:
@@ -365,10 +392,13 @@ with right:
     back_content = preview_html(render_blocks(card["blocks"]), card["media"])
     if card["type"] == "CARTE CLOZE":
         numbers = sorted(cloze_numbers(fields_for(card)[0]))
-        active = (
-            st.selectbox("Suppression Cloze", numbers, key="cloze_" + prefix)
-            if len(numbers) > 1 else numbers[0] if numbers else 1
-        )
+        group_key = f"preview_group_{input_id}_{index}"
+        if len(numbers) > 1:
+            active = persistent_selectbox("Suppression Cloze", numbers, group_key)
+        else:
+            active = numbers[0] if numbers else 1
+            if numbers:
+                st.session_state[group_key] = active
         source = preview_html(fields_for(card)[0], card["media"])
         front_content = preview_cloze(source, answer=False, active_number=active)
         back_content = preview_cloze(source, answer=True, active_number=active)
