@@ -187,6 +187,20 @@ def move_source_title(card):
         )
         for b in heading:
             b.update(indent=0, level=0, restored_source_title=True)
+    # A title may already be present in the editable body (older imports and
+    # overlapping PDF fragments). Do not physically insert the same source
+    # line a second time. Keep every distinct line and its original formatting.
+    def key(block):
+        return (block.get("source_id"), " ".join(block.get("text", "").split()))
+
+    existing = {
+        key(b) for b in card["blocks"]
+        if b.get("kind") == "text" and b.get("source_id") is not None
+    }
+    heading = [
+        b for b in heading
+        if b.get("source_id") is None or key(b) not in existing
+    ]
     card["blocks"] = heading + card["blocks"]
     card["source_title_restored"] = True
     card["source_partitioned"] = True
