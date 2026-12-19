@@ -528,9 +528,101 @@ def _numbered_list_display(blocks):
     return [b for i, b in enumerate(items) if i not in skip]
 
 
+def _clean_redundant_display(blocks):
+    """Hide only demonstrably redundant display text, never change source/edits.
+
+    PDF fragments and restored source titles can overlap exactly. Compare whole
+    adjacent phrases (never fuzzy words or scientific symbols). Keep images,
+    distinct bullets, numbered steps, and every Cloze deletion unchanged.
+    """
+    def normalized(value):
+        return " ".join(value.split())
+
+    def text(block):
+        return normalized(str(block.get("text", "")))
+
+    def plain(block):
+        return block.get("kind") == "text" and not re.search(
+            r"\{\{(?:c\d+::)|\}\}", block.get("text", "")
+        )
+
+    result = []
+    i = 0
+    while i < len(blocks):
+        block = blocks[i]
+        # Re-restored copies of the very same source line can carry a bullet.
+        if result and plain(block) and plain(result[-1]) and text(block) and (
+            block.get("restored_source_title") or result[-1].get("restored_source_title")
+        ) and block.get("source_id") is not None and block.get("source_id") == result[-1].get("source_id") and text(block) == text(result[-1]):
+            i += 1
+            continue
+        # An unbulleted fragment can be a second copy of the definition
+        # directly preceding it. Compare the complete phrase, even if the
+        # repeated text is split across several physical PDF lines.
+        if result and plain(block) and not block.get("bullet") and text(block):
+            phrases = []
+            for previous in reversed(result):
+                if not plain(previous) or not text(previous):
+                    break
+                phrases.insert(0, text(previous))
+                if previous.get("bullet") or previous.get("restored_source_title") or not previous.get("continuation"):
+                    break
+            before = " ".join(phrases)
+            suffix = before.split(":", 1)[1].strip() if ":" in before else ""
+            # Exact comparisons only, with whitespace normalization. A long
+            # enough phrase is required to avoid treating a variable/number
+            # or ordinary repeated short label as a duplicate.
+            targets = {v for v in (before, suffix) if len(v) >= 16 and len(v.split()) >= 3}
+            repeated = ""
+            matched = None
+            for j in range(i, min(i + 8, len(blocks))):
+                candidate = blocks[j]
+                if not plain(candidate) or candidate.get("bullet") or not text(candidate):
+                    break
+                repeated = normalized(repeated + " " + text(candidate))
+                if repeated in targets:
+                    matched = j + 1
+                    break
+                if not any(t.startswith(repeated + " ") for t in targets):
+                    break
+            if matched is not None:
+                i = matched
+                continue
+        result.append(block)
+        i += 1
+
+    # An empty trailing generic heading is often the beginning of the next
+    # source section. Do not hide a heading with any following text/image or
+    # a real numbered step; keep the original block for source review.
+    while result:
+        last_index = len(result) - 1
+        while last_index >= 0 and result[last_index].get("kind") == "text" and not text(result[last_index]):
+            last_index -= 1
+        if last_index < 0:
+            break
+        last = result[last_index]
+        if not (plain(last) and re.fullmatch(
+            r"(?:rappels?|remarques?|notes?|exemples?|formules?|définitions?|résumés?)\s*:",
+            text(last), re.I
+        )):
+            break
+        if re.fullmatch(r"\d+[.)]", last.get("bullet_text", "")):
+            break
+        if not any(
+            b.get("kind") == "image" or (text(b) and not re.fullmatch(
+                r"(?:rappels?|remarques?|notes?|exemples?|formules?|définitions?|résumés?)\s*:",
+                text(b), re.I
+            ))
+            for b in result[:last_index]
+        ):
+            break
+        del result[last_index:]
+    return result
+
+
 def render_blocks(blocks):
     """HTML derived from editable text + physical indentation, preserving line order."""
-    blocks = _numbered_list_display(blocks)
+    blocks = _clean_redundant_display(_numbered_list_display(blocks))
     result = []
     image_ids = {b.get("source_id") for b in blocks if b["kind"] == "image"}
     associated = {}
