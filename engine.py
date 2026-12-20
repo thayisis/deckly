@@ -620,9 +620,81 @@ def _clean_redundant_display(blocks):
     return result
 
 
+def _section_key(value):
+    """Normalize layout-only spelling differences for whole-phrase comparisons."""
+    value = value.casefold().translate(str.maketrans({
+        "’": "'", "–": "-", "—": "-", "‑": "-", "−": "-",
+    }))
+    value = re.sub(r"\s*-\s*", "-", value)
+    return " ".join(value.split()).strip(" :")
+
+
+def _section_contains(value, label):
+    phrase = _section_key(label)
+    return bool(phrase and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", _section_key(value)))
+
+
+def _is_next_section(block):
+    # The flag is derived from the PDF on each parse (including old project ZIPs).
+    # A user who edits that source line must never have the edit hidden.
+    return (block.get("kind") == "text"
+            and not block.get("bullet")
+            and block.get("next_section_heading") == block.get("text")
+            and bool(block.get("text")))
+
+
+def study_blocks(blocks):
+    """Use the same visible content for preview, JSON requests and Anki export."""
+    return [b for b in blocks if not _is_next_section(b)]
+
+
+def mark_next_section_headings(cards):
+    """Resolve section labels stranded just before the next CARTE marker.
+
+    Keep original blocks, images and source metadata intact: old project files
+    must still reload, and the original PDF remains auditable. Only omit a line
+    from study content when the next card independently identifies that subject.
+    Never remove a numbered/bulleted answer, a Cloze, a continuation, an image,
+    the only answer, or a label belonging to the current card.
+    """
+    for current, following in zip(cards, cards[1:]):
+        blocks = current["blocks"]
+        if not blocks:
+            continue
+        # A blank extracted bullet can follow a label. It cannot itself be a heading.
+        last = len(blocks) - 1
+        while last >= 0 and blocks[last].get("kind") == "text" and not blocks[last].get("text", "").strip():
+            last -= 1
+        if last < 1:
+            continue
+        candidate = blocks[last]
+        label = candidate.get("text", "").strip()
+        if (candidate.get("kind") != "text" or candidate.get("bullet")
+                or candidate.get("continuation") or candidate.get("restored_source_title")
+                or label != candidate.get("layout_text", "").strip()
+                or not label or len(label) > 100 or len(label.split()) > 12
+                or not any(c.isalpha() for c in label)
+                or re.search(r"[.!?;=<>]|\{\{|\}\}", label)):
+            continue
+        if not any(b.get("kind") == "image" or (b.get("kind") == "text" and b.get("text", "").strip())
+                   for b in blocks[:last]):
+            continue
+        own = [current.get("original_title", current.get("title", "")), *current.get("source_context", [])]
+        upcoming = [following.get("original_title", following.get("title", "")), *following.get("source_context", [])]
+        # A whole, independent heading must identify the next source card and
+        # not the current source card. This is intentionally not a keyword list
+        # or a fuzzy match; it works equally for Capillarité and other subjects.
+        if any(_section_contains(value, label) for value in own):
+            continue
+        if not any(_section_contains(value, label) for value in upcoming):
+            continue
+        candidate["next_section_heading"] = candidate["text"]
+        current["back"] = render_blocks(blocks)
+
+
 def render_blocks(blocks):
     """HTML derived from editable text + physical indentation, preserving line order."""
-    blocks = _clean_redundant_display(_numbered_list_display(blocks))
+    blocks = _clean_redundant_display(_numbered_list_display(study_blocks(blocks)))
     result = []
     image_ids = {b.get("source_id") for b in blocks if b["kind"] == "image"}
     associated = {}
@@ -850,6 +922,7 @@ def parse_pdf(data):
             from occlusion import prepare_occlusion
 
             prepare_occlusion(card)
+    mark_next_section_headings(cards)
     return cards
 
 

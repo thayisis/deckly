@@ -8,7 +8,7 @@ import re
 
 import genanki
 
-from engine import reconstruct_lines, render_blocks
+from engine import reconstruct_lines, render_blocks, study_blocks
 from occlusion import invalidate
 from exporter import cloze_numbers, fields_for
 
@@ -32,7 +32,13 @@ def card_id(digest, card):
 
 def state_hash(card):
     value = {k: v for k, v in card.items() if k != "media"}
-    value["back"] = render_blocks(card["blocks"])
+    # The section marker is derived display metadata, not an edit to the source.
+    # Preserve pending JSON exchanges from projects saved before this fix.
+    value["blocks"] = [
+        {k: v for k, v in block.items() if k != "next_section_heading"}
+        for block in card["blocks"]
+    ]
+    value["back"] = render_blocks(value["blocks"])
     # Review gestures do not change the text exchange. Geometry and content do.
     if value.get("io"):
         value["io"] = {
@@ -74,7 +80,7 @@ def make_request(cards, digest, indices=None):
                     )
                     if b["kind"] == "text"
                     else {"image": True}
-                    for b in c["blocks"]
+                    for b in study_blocks(c["blocks"])
                 ],
             )
         )
@@ -104,7 +110,10 @@ def chatgpt_prompt(request):
         "suivi de la question précise (ou de la phrase Cloze). Cherche le contexte dans front, context, "
         "source_title ET lines : une théorie, un processus, une structure, un chapitre ou un intitulé "
         "peut apparaître parmi les lignes du verso. Si ce libellé identifie le sujet de la question, "
-        "réutilise-le explicitement au recto sans révéler la réponse. Ne déplace pas toute la contextualisation "
+        "réutilise-le explicitement au recto sans révéler la réponse. Un sous-titre isolé en fin de lines "
+        "qui introduit manifestement la carte suivante appartient à cette dernière, pas à la réponse précédente. "
+        "Ne l’utilise pas comme contexte du recto précédent et ne demande jamais de le déplacer au verso précédent. "
+        "Ne déplace pas toute la contextualisation "
         "au verso et ne te contente pas du seul nom de la matière. Ne répète pas un contexte déjà intégré. "
         "Exemple : si les lignes mentionnent Théorie de Bohr (1913) et niveaux discrets d’énergie, "
         "écris « Théorie de Bohr (1913) — À quoi correspondent les niveaux discrets d’énergie ? », "
@@ -114,7 +123,8 @@ def chatgpt_prompt(request):
         "flèches, accents, barres combinantes, indices et exposants ; ne les translittère jamais.\n"
         "Garde la notion précise et seulement le contexte nécessaire. Déplace les définitions présentes dans "
         "le titre vers le verso avec move_source_title=true : le logiciel ajoutera lui-même le titre source "
-        "exact, sans réécrire le verso. Tout titre remplacé sera aussi conservé au verso. Pour une seule puce explicative (y compris une phrase prise à tort "
+        "exact, sans réécrire le verso. Seul le titre source de la carte courante peut être rétabli au verso, "
+        "jamais le sous-titre de la section suivante. Pour une seule puce explicative (y compris une phrase prise à tort "
         "pour titre et un verso vide), crée une question claire dont la réponse est ce texte.\n"
         "Histologie : distingue critères, mode/nature de sécrétion, morphologie, rôle et localisation. "
         "Ne confonds pas les catégories avec des définitions ; ne change aucun terme du cours. "
