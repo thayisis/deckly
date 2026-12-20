@@ -9,7 +9,8 @@ import re
 import zipfile
 from pathlib import PurePosixPath
 
-from engine import parse_pdf, render_blocks
+from engine import parse_pdf, render_blocks, render_context
+from scientific_text import render_notation, recover_source_scripts
 from manual_workflow import SCHEMA, canonical, card_id, parse_json
 from occlusion import canonical_masks
 
@@ -150,11 +151,9 @@ def _load(payload):
             c["title_html"] = (
                 original["title_html"]
                 if c["title"] == original["title"]
-                else html.escape(c["title"])
+                else render_notation(recover_source_scripts(c["title"], c["source_elements"]))
             )
-            c["front"] = (
-                html.escape(" — ".join(c["context"])) + " — " if c["context"] else ""
-            ) + c["title_html"]
+            c["front"] = render_context(c) + c["title_html"]
             if not c["title"]:
                 c["front"] = ""
             templates = {

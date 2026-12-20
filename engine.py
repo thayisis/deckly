@@ -15,6 +15,9 @@ import re
 import pymupdf as fitz
 
 from reviewed_notes import recipe_for
+from scientific_text import (html_to_notation, render_notation, render_pdf_runs,
+                             render_legacy_cloze, source_runs, slice_runs,
+                             recover_source_scripts, SCRIPT)
 
 MARKER = re.compile(r"^CARTE(?:\s+(CLOZE|OCCLUSION))?$", re.I)
 BULLETS = set("•●○◦▪▫□■◆◇◊–−-·§")
@@ -362,21 +365,50 @@ def associate_images(items):
 
 
 def render_text(block):
-    """Retain PDF script sizing while original text is unchanged in the editor."""
+    """Retain semantic scripts through extraction, editing and Cloze annotation."""
     value = block.get("text", "")
-    runs = block.get("text_runs", [])
-    if value != block.get("layout_text") or not runs:
-        return html.escape(value)
-    output = []
-    for run in runs:
-        text = html.escape(run["text"])
-        if abs(run["ratio"] - 1) > 0.01 or abs(run["rise"]) > 0.01:
-            text = (
-                f'<span style="font-size:{run["ratio"] * 100:.6g}%;'
-                f'vertical-align:{run["rise"]:.6g}em">{text}</span>'
-            )
-        output.append(text)
-    return "".join(output)
+    runs = source_runs(block)
+    if runs and value == block.get("layout_text"):
+        return render_pdf_runs(runs)
+    if runs and not SCRIPT.search(value):
+        legacy = render_legacy_cloze(value, block["layout_text"], runs)
+        if legacy is not None:
+            return legacy
+        value = recover_source_scripts(value, [block])
+    return render_notation(value)
+
+
+def block_notation(block):
+    return html_to_notation(render_text(block))
+
+
+def title_notation(card):
+    return html_to_notation(card.get("title_html", render_notation(card.get("title", ""))))
+
+
+def source_title_runs(card):
+    ids = set(card.get("title_source_ids", []))
+    lines = [e for e in card.get("source_elements", []) if e.get("source_id") in ids and e.get("text")]
+    result = []
+    for line in lines:
+        if result:
+            result.append(dict(text="\n", ratio=1, rise=0))
+        result.extend(source_runs(line) or [dict(text=line["text"], ratio=1, rise=0)])
+    return result
+
+
+def original_title_notation(card):
+    original = card.get("original_title", card.get("title", ""))
+    runs = source_title_runs(card)
+    return html_to_notation(render_pdf_runs(runs)) if "".join(r["text"] for r in runs) == original else original
+
+
+def context_notation(card, key="context"):
+    return [card.get("script_context", {}).get(label, label) for label in card.get(key, [])]
+
+
+def render_context(card):
+    return render_notation(" — ".join(context_notation(card))) + " — " if card.get("context") else ""
 
 
 def _display_bullet(value):
@@ -915,7 +947,19 @@ def parse_pdf(data):
                     + [e["bullet_source"] for e in title_lines if "bullet_source" in e],
                 )
             )
+    # The raw context/metadata remain unchanged so older ZIPs still validate.
+    label_forms = {}
+    for element in elements:
+        if element.get("kind") == "text" and element.get("text"):
+            label_forms.setdefault(element["text"], set()).add(block_notation(element))
     for card in cards:
+        label_forms.setdefault(card["title"], set()).add(title_notation(card))
+    for card in cards:
+        labels = {label: next(iter(label_forms[label])) for label in card["context"]
+                  if label in label_forms and len(label_forms[label]) == 1
+                  and next(iter(label_forms[label])) != label}
+        if labels:
+            card["script_context"] = labels
         apply_reviewed_partition(card)
         simplify_question(card)
         if card["type"] == "CARTE OCCLUSION":
@@ -992,11 +1036,17 @@ def simplify_question(card):
         concept, explanation = split
         # The colon remains with the suffix so punctuation is neither lost nor duplicated.
         ids = list(card["title_source_ids"])
+        runs = source_title_runs(card)
+        if "".join(r["text"] for r in runs) != card["original_title"]:
+            runs = []
+        split_at = card["original_title"].index(":")
+        suffix = ":" + explanation
         card["blocks"].insert(
             0,
             dict(
                 kind="text",
-                text=":" + explanation,
+                text=suffix,
+                **({"layout_text": suffix, "text_runs": slice_runs(runs, split_at, len(card["original_title"]))} if runs else {}),
                 source_id=ids[0] if ids else "definition",
                 definition_source_ids=ids,
                 text_x=next(
@@ -1014,7 +1064,7 @@ def simplify_question(card):
             ),
         )
         card["title"] = concept
-        card["title_html"] = html.escape(concept)
+        card["title_html"] = render_pdf_runs(slice_runs(runs, 0, len(concept))) if runs else render_notation(concept)
         card["definition_moved"] = True
     elif (
         ":" in card["title"]
@@ -1024,9 +1074,7 @@ def simplify_question(card):
         card["warnings"].append(
             "Deux-points ambigu : titre conservé, répartition à vérifier."
         )
-    card["front"] = (
-        html.escape(" — ".join(card["context"])) + " — " if card["context"] else ""
-    ) + card["title_html"]
+    card["front"] = render_context(card) + card["title_html"]
     card["back"] = render_blocks(card["blocks"])
 
 
@@ -1055,10 +1103,8 @@ def apply_reviewed_partition(card):
         b = matches[0]
         b["text"] = b["text"].replace(deletion, "{{c1::" + deletion + "}}", 1)
     card["title"] = recipe["title"]
-    card["title_html"] = html.escape(recipe["title"])
-    card["front"] = (
-        html.escape(" — ".join(card["context"])) + " — " if card["context"] else ""
-    ) + card["title_html"]
+    card["title_html"] = render_notation(recover_source_scripts(recipe["title"], card["source_elements"]))
+    card["front"] = render_context(card) + card["title_html"]
     card["source_title"] = source_title
     card["source_title_restored"] = True
     card["source_partitioned"] = True

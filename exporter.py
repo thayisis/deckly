@@ -14,6 +14,7 @@ from pathlib import Path
 import genanki
 
 from engine import crop, render_blocks
+from scientific_text import without_notation
 
 CSS = ".card {font-family:Arial,sans-serif;font-size:20px;text-align:left;} img {max-width:100%;height:auto;}"
 BASIC = genanki.Model(
@@ -108,7 +109,7 @@ def content_warnings(card):
             b.get("text", "") for b in card.get("blocks", []) if b["kind"] == "text"
         )
         actual = body if card.get("source_partitioned") else card["title"] + " " + body
-        tokenize = lambda value: re.findall(r"\w+|[^\w\s]", without_cloze(value))
+        tokenize = lambda value: re.findall(r"\w+|[^\w\s]", without_notation(without_cloze(value)))
         if tokenize(source) != tokenize(actual):
             warnings.append(
                 "Texte modifié ou incomplet par rapport au PDF : comparer et corriger ; fidélité non validée."

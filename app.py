@@ -14,8 +14,10 @@ from engine import (
     parse_pdf,
     preview_html,
     render_blocks,
+    block_notation, title_notation, context_notation, render_context,
     update_edited_levels,
 )
+from scientific_text import render_notation
 from exporter import build_apkg, export_plan, export_reason, source_bundle, fields_for
 from exporter import cloze_numbers
 from cloze_preview import preview_cloze
@@ -479,13 +481,14 @@ with st.expander("Afficher les problèmes potentiels", expanded=False):
 with st.expander("Corriger le titre, le texte et les retraits", expanded=False):
     st.caption(
         "Pas de HTML : chaque ligne reste à sa place. Un retrait est mesuré en points PDF. "
-        "Les images restent dans l’ordre des lignes. Les changements annulent la validation."
+        "Les images restent dans l’ordre des lignes. Les changements annulent la validation. "
+        "Indices : H_[2]O ; exposants : 10^[−9]. Ces balises sont affichées comme de vrais indices/exposants dans Anki."
     )
     with st.form("editor_" + prefix):
-        title = st.text_area("Titre exact", value=card["title"], key="title_" + prefix)
+        title = st.text_area("Titre exact", value=title_notation(card), key="title_" + prefix)
         context = st.text_area(
             "Sections parentes confirmées (une par ligne)",
-            value="\n".join(card["context"]),
+            value="\n".join(context_notation(card)),
             key="context_" + prefix,
         )
         restore_title = st.checkbox(
@@ -514,7 +517,7 @@ with st.expander("Corriger le titre, le texte et les retraits", expanded=False):
         rows = [
             {
                 "Élément": "Image" if b["kind"] == "image" else "Texte",
-                "Texte": b.get("text", ""),
+                "Texte": block_notation(b) if b["kind"] == "text" else "",
                 "Retrait": float(b.get("indent", 0)),
                 "Puce": bool(b.get("bullet", False)),
                 "Média": b.get("media_name", ""),
@@ -549,23 +552,20 @@ with st.expander("Corriger le titre, le texte et les retraits", expanded=False):
                 raise ValueError("Renseignez un titre.")
             updated = copy.deepcopy(card)
             updated.update(
-                title=title,
-                context=[line for line in context.splitlines() if line.strip()],
+                title=card["title"] if title == title_notation(card) else title,
+                context=card["context"] if context == "\n".join(context_notation(card)) else [line for line in context.splitlines() if line.strip()],
             )
             updated["title_html"] = (
-                card.get("title_html", html.escape(title))
-                if title == card["title"]
-                else html.escape(title)
+                card.get("title_html", render_notation(title))
+                if title == title_notation(card)
+                else render_notation(title)
             )
-            updated["front"] = (
-                html.escape(" — ".join(updated["context"])) + " — "
-                if updated["context"]
-                else ""
-            ) + updated["title_html"]
+            updated["front"] = render_context(updated) + updated["title_html"]
             for block, row in zip(updated["blocks"], edited):
                 block["indent"] = float(row["Retrait"])
                 if block["kind"] == "text":
-                    block["text"] = row["Texte"] or ""
+                    if (row["Texte"] or "") != block_notation(block):
+                        block["text"] = row["Texte"] or ""
                     block["bullet"] = bool(row["Puce"])
                     if block["bullet"] and not block.get("bullet_text"):
                         block["bullet_text"] = "•"

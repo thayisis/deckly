@@ -5,7 +5,8 @@ import re
 import uuid
 from pathlib import Path
 
-from engine import render_blocks
+from engine import render_blocks, block_notation, title_notation, render_context
+from scientific_text import render_notation, SCRIPT
 
 PATTERN = re.compile(r"{{c([1-9]\d*)::([^{}]+?)}}", re.S)
 
@@ -54,8 +55,8 @@ def pack(plain, spans):
 
 
 def editable_fields(card):
-    fields = [dict(key="title", label="Titre", value=card["title"])]
-    fields.extend(dict(key=str(i), label=f"Ligne {i+1}", value=b.get("text", ""))
+    fields = [dict(key="title", label="Titre", value=title_notation(card))]
+    fields.extend(dict(key=str(i), label=f"Ligne {i+1}", value=block_notation(b))
                   for i, b in enumerate(card["blocks"]) if b["kind"] == "text")
     return fields
 
@@ -71,13 +72,12 @@ def rebuild(card, changes):
             continue
         if key == "title":
             updated["title"] = value
-            updated["title_html"] = html.escape(value)
+            updated["title_html"] = render_notation(value)
             if PATTERN.search(value):
                 updated["cloze_body_only"] = False
         else:
             updated["blocks"][int(key)]["text"] = value
-    updated["front"] = ((html.escape(" — ".join(updated["context"])) + " — ")
-                        if updated["context"] else "") + updated["title_html"]
+    updated["front"] = render_context(updated) + updated["title_html"]
     updated["back"] = render_blocks(updated["blocks"])
     if updated != card:
         updated.pop("proposed_deletion", None)
@@ -95,8 +95,13 @@ def apply_event(card, event, token):
     plain, spans = unpack(field["value"])
     action = event.get("action")
     if action == "add":
-        spans.append(dict(start=event.get("start"), end=event.get("end"),
-                          number=event.get("number"), hint=None))
+        start, end = event.get("start"), event.get("end")
+        # Do not let a selection cut a scientific notation marker in half.
+        if type(start) is int and type(end) is int and start < end:
+            for m in SCRIPT.finditer(plain):
+                if start < m.end() and end > m.start():
+                    start, end = min(start, m.start()), max(end, m.end())
+        spans.append(dict(start=start, end=end, number=event.get("number"), hint=None))
     elif action in ("remove", "renumber"):
         i = event.get("index")
         if type(i) is not int or not 0 <= i < len(spans):

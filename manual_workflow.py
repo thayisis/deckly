@@ -8,7 +8,9 @@ import re
 
 import genanki
 
-from engine import reconstruct_lines, render_blocks, study_blocks
+from engine import (reconstruct_lines, render_blocks, study_blocks, block_notation,
+                    original_title_notation, context_notation, render_context)
+from scientific_text import html_to_notation, render_notation, recover_source_scripts, CLOZE
 from occlusion import invalidate
 from exporter import cloze_numbers, fields_for
 
@@ -51,7 +53,7 @@ def state_hash(card):
 
 
 def plain_front(card):
-    return html.unescape(re.sub(r"</?[A-Za-z][^>]*>", "", card["front"]))
+    return html_to_notation(card["front"])
 
 
 def make_request(cards, digest, indices=None):
@@ -67,13 +69,13 @@ def make_request(cards, digest, indices=None):
                 id=ident,
                 type=c["type"],
                 front=plain_front(c),
-                **({"cloze_text": html.unescape(re.sub(r"</?[A-Za-z][^>]*>", "", fields_for(c)[0]))} if c["type"] == "CARTE CLOZE" else {}),
-                source_title=c.get("original_title", c["title"]),
-                context=c.get("source_context", c["context"]),
+                **({"cloze_text": html_to_notation(fields_for(c)[0])} if c["type"] == "CARTE CLOZE" else {}),
+                source_title=original_title_notation(c),
+                context=context_notation(c, "source_context" if "source_context" in c else "context"),
                 # Physical lines, bullets and indent; images stay on the server/project.
                 lines=[
                     dict(
-                        text=b.get("text", ""),
+                        text=block_notation(b),
                         indent=b.get("indent", 0),
                         bullet=b.get("bullet", False),
                         continuation=b.get("continuation", False),
@@ -120,7 +122,11 @@ def chatgpt_prompt(request):
         "sans donner la réponse. Pour les occlusions, donne le contexte du schéma sans déduire le contenu masqué. "
         "Pour les Cloze, conserve le contexte visible sans dévoiler le texte des suppressions. "
         "Conserve exactement les symboles scientifiques présents dans le cours : lettres grecques, "
-        "flèches, accents, barres combinantes, indices et exposants ; ne les translittère jamais.\n"
+        "flèches, accents, barres combinantes, indices et exposants ; ne les translittère jamais. "
+        "La syntaxe _[texte] indique un indice, ^[texte] un exposant (ex. H_[2]O, n_[1], 10^[−9], v_[max]). "
+        "Recopie ces balises telles quelles, caractère par caractère : ne les remplace jamais par du texte plat. "
+        "Les caractères Unicode déjà en indice/exposant (₂, ², ⁻, etc.) restent inchangés. "
+        "Deckly rend ces balises en vrais indices/exposants dans Anki ; elles ne sont pas du HTML.\n"
         "Garde la notion précise et seulement le contexte nécessaire. Déplace les définitions présentes dans "
         "le titre vers le verso avec move_source_title=true : le logiciel ajoutera lui-même le titre source "
         "exact, sans réécrire le verso. Seul le titre source de la carte courante peut être rétabli au verso, "
@@ -130,8 +136,8 @@ def chatgpt_prompt(request):
         "Ne confonds pas les catégories avec des définitions ; ne change aucun terme du cours. "
         "Les images ne sont pas envoyées : ne déduis jamais de diagnostic visuel.\n"
         "Conserve les types Basic, Cloze et Occlusion. Pour une CLOZE, conserve une phrase à trous "
-        "avec la syntaxe {{c1::texte}} ; tu peux déplacer les trous dans le recto pour améliorer la mémorisation "
-        "ou en créer si nécessaire, exclusivement à partir du cours. Ne transforme jamais une Cloze en question Basic. "
+        "avec la syntaxe {{c1::texte}} ; conserve exactement le texte, le numéro et l’emplacement des suppressions existantes. "
+        "N’en ajoute pas lorsqu’il existe déjà des suppressions. Ne transforme jamais une Cloze en question Basic. "
         "Le champ cloze_text des données contient le texte réellement exporté avec les trous. "
         "Si les trous sont uniquement dans les lignes du verso, conserve le recto et les trous existants du verso. "
         "Pour une Cloze, move_source_title=false. N’ajoute aucun masque aux Occlusions. "
@@ -184,7 +190,7 @@ def move_source_title(card):
         heading = [
             dict(
                 kind="text",
-                text=card["original_title"].split(":", 1)[0].rstrip(),
+                text=original_title_notation(card).split(":", 1)[0].rstrip(),
                 indent=0,
                 level=0,
                 restored_source_title=True,
@@ -237,7 +243,7 @@ def retained_context(card, front):
     hidden = [norm(d.split("::", 1)[0]) for d in deletions]
     visible = norm(re.sub(r"{{c[1-9]\d*::[^{}]+?}}", " ", front, flags=re.S))
     result = []
-    for label in card.get("context", []):
+    for label in context_notation(card):
         key = norm(label)
         if not key or "{{" in label or "}}" in label or contains(visible, key):
             continue
@@ -297,11 +303,19 @@ def apply_corrections(cards, digest, request, states, text):
                 "recto attendu en texte simple (4 000 caractères maximum), "
                 "non vide sauf pour une Occlusion."
             )
+        # A flattened formula can be repaired only from exact, non-ambiguous
+        # positioned glyph evidence in the same source card, not guessed.
+        front = recover_source_scripts(front, c.get("source_elements", []))
+        entry["front"] = front
         if type(entry["move_source_title"]) is not bool:
             raise ValueError("move_source_title doit être true ou false.")
         if c["type"] == "CARTE CLOZE":
+            # Scientific formatting must not become an opportunity to alter
+            # an existing Cloze group, answer or hint in either field.
+            if cloze_numbers(fields_for(c)[0]) and [m[0] for m in CLOZE.finditer(front)] != [m[0] for m in CLOZE.finditer(plain_front(c))]:
+                raise ValueError(f"Carte {positions[ident] + 1} : conserve les suppressions Cloze existantes à l’identique.")
             candidate = copy.deepcopy(c)
-            candidate["front"] = html.escape(front.strip())
+            candidate["front"] = render_notation(front.strip())
             if front.strip() != plain_front(c).strip() and cloze_numbers(front):
                 candidate["cloze_body_only"] = False
             if not cloze_numbers(fields_for(candidate)[0]):
@@ -327,10 +341,8 @@ def apply_corrections(cards, digest, request, states, text):
             new_title = entry["front"].strip()
             context = retained_context(c, new_title)
             c.update(title=new_title, context=context)
-            c["title_html"] = html.escape(c["title"])
-            c["front"] = (
-                html.escape(" — ".join(context)) + " — " if context else ""
-            ) + c["title_html"]
+            c["title_html"] = render_notation(c["title"])
+            c["front"] = render_context(c) + c["title_html"]
             if c["type"] == "CARTE CLOZE" and cloze_numbers(entry["front"]):
                 c["cloze_body_only"] = False
         c["back"] = render_blocks(c["blocks"])
