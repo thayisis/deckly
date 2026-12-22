@@ -17,7 +17,7 @@ from engine import (
     block_notation, title_notation, context_notation, render_context,
     update_edited_levels,
 )
-from scientific_text import render_notation
+from scientific_text import render_notation, recover_source_scripts
 from exporter import build_apkg, export_plan, export_reason, source_bundle, fields_for
 from exporter import cloze_numbers
 from share_package import share_anki_package
@@ -561,13 +561,13 @@ with st.expander("Corriger le titre, le texte et les retraits", expanded=False):
                 raise ValueError("Renseignez un titre.")
             updated = copy.deepcopy(card)
             updated.update(
-                title=card["title"] if title == title_notation(card) else title,
+                title=card["title"] if title == title_notation(card) else recover_source_scripts(title, card.get("source_elements", [])),
                 context=card["context"] if context == "\n".join(context_notation(card)) else [line for line in context.splitlines() if line.strip()],
             )
             updated["title_html"] = (
                 card.get("title_html", render_notation(title))
                 if title == title_notation(card)
-                else render_notation(title)
+                else render_notation(updated["title"])
             )
             updated["front"] = render_context(updated) + updated["title_html"]
             for block, row in zip(updated["blocks"], edited):
@@ -745,3 +745,4 @@ if st.session_state.project_payload:
         file_name="anki_studio_projet.zip",
         mime="application/zip",
     )
+

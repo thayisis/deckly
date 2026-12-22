@@ -10,9 +10,16 @@ import html
 import re
 import unicodedata
 
-SCRIPT = re.compile(r"([_^])\[([^\[\]{}\n]+)\]")
+SCRIPT = re.compile(r"([_^])[ \t]*\[([^\[\]{}\n]+)\]")
 CLOZE = re.compile(r"{{c[1-9]\d*::([^{}]+?)}}", re.S)
-TOKEN = re.compile(r"(?:[_^]\[[^\[\]{}\n]+\]|[^\W_]|[+\-−.=/°%])+", re.UNICODE)
+# Keep a mathematical atom together, including combining vector arrows,
+# but split at equality/division so E⃗tg in a rewritten question can be found
+# even when the source has E⃗tg=0 or q1/r2.
+TOKEN = re.compile(
+    r"(?:[_^][ \t]*\[[^\[\]{}\n]+\]|[^\W_]|"
+    r"[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
+    r"|[+\-−.°%⁺⁻₊₋⁼₌])+", re.UNICODE
+)
 
 
 def script_kind(run):
@@ -68,8 +75,7 @@ def _already_scripted(text):
     # Unicode scripts already carry their own raised/lowered shape. Never wrap
     # an already superscripted glyph again or normalize it to a baseline digit.
     return bool(text.strip()) and all(
-        c.isspace() or "SUPERSCRIPT" in unicodedata.name(c, "")
-        or "SUBSCRIPT" in unicodedata.name(c, "") for c in text
+        c.isspace() or _unicode_script(c) for c in text
     )
 
 
@@ -125,6 +131,23 @@ def render_legacy_cloze(value, layout, runs):
     return "".join(result)
 
 
+def _unicode_script(c):
+    name = unicodedata.name(c, "")
+    return ("SUPERSCRIPT" in name or "SUBSCRIPT" in name
+            or unicodedata.decomposition(c).startswith(("<super>", "<sub>")))
+
+
+def _flat_formula(token):
+    # Only compatibility-decompose actual script glyphs, never Greek letters,
+    # vector arrows or ordinary mathematical alphabets.
+    return "".join(unicodedata.normalize("NFKC", c) if _unicode_script(c) else c
+                   for c in without_notation(token)).replace("−", "-")
+
+
+def _has_script(token):
+    return bool(SCRIPT.search(token) or any(_unicode_script(c) for c in token))
+
+
 def source_formula_map(blocks):
     """Only recover exact, uniquely formatted tokens evidenced by the same card."""
     possibilities = {}
@@ -135,12 +158,13 @@ def source_formula_map(blocks):
         text = html_to_notation(render_pdf_runs(runs)) if runs else block.get("text", "")
         for match in TOKEN.finditer(text):
             token = match[0].rstrip(".")
-            raw = without_notation(token)
+            raw = _flat_formula(token)
             if raw:
                 possibilities.setdefault(raw, set()).add(token)
     return {raw: next(iter(forms)) for raw, forms in possibilities.items()
-            if len(forms) == 1 and raw not in forms and SCRIPT.search(next(iter(forms)))
-            and any(c.isalnum() for c in SCRIPT.sub("", next(iter(forms))))}
+            if len(forms) == 1 and raw not in forms and _has_script(next(iter(forms)))
+            and any(c.isalnum() and not _unicode_script(c)
+                    for c in SCRIPT.sub("", next(iter(forms))))}
 
 
 def recover_source_scripts(value, blocks):
@@ -153,5 +177,6 @@ def recover_source_scripts(value, blocks):
     def replace(match):
         token = match[0]
         key = token.rstrip(".")
-        return mapping.get(key, key) + token[len(key):]
+        return mapping.get(key.replace("−", "-"), key) + token[len(key):]
     return "".join(TOKEN.sub(replace, part) if visible else part for visible, part in chunks)
+

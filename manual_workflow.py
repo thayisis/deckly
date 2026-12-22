@@ -125,7 +125,7 @@ def chatgpt_prompt(request):
         "flèches, accents, barres combinantes, indices et exposants ; ne les translittère jamais. "
         "La syntaxe _[texte] indique un indice, ^[texte] un exposant (ex. H_[2]O, n_[1], 10^[−9], v_[max]). "
         "Recopie ces balises telles quelles, caractère par caractère : ne les remplace jamais par du texte plat. "
-        "Les caractères Unicode déjà en indice/exposant (₂, ², ⁻, etc.) restent inchangés. "
+        "Les caractères Unicode déjà en indice/exposant (₂, ², ⁻, etc.) restent inchangés, même lorsque tu reformules une question. "
         "Deckly rend ces balises en vrais indices/exposants dans Anki ; elles ne sont pas du HTML.\n"
         "Garde la notion précise et seulement le contexte nécessaire. Déplace les définitions présentes dans "
         "le titre vers le verso avec move_source_title=true : le logiciel ajoutera lui-même le titre source "
@@ -364,3 +364,4 @@ def apply_corrections(cards, digest, request, states, text):
                 invalidate(c)
             changed.append(i)
     return updated, changed
+

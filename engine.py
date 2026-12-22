@@ -703,6 +703,36 @@ def _section_contains(value, label):
     return bool(phrase and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", _section_key(value)))
 
 
+def _section_words(value):
+    """Match simple French plural variants without conflating different concepts."""
+    words = re.findall(r"[^\W\d_]+", _section_key(value), re.UNICODE)
+    return [w[:-1] if len(w) > 4 and w.endswith(("s", "x")) else w for w in words]
+
+
+def _heading_words_only(label):
+    return all(c.isalpha() or c.isspace() or c in "-’':–—‑" for c in label)
+
+
+def _section_variant(value, label):
+    if not _heading_words_only(label):
+        return False
+    words, target = _section_words(value), _section_words(label)
+    return bool(target and any(words[i:i + len(target)] == target
+                               for i in range(len(words) - len(target) + 1)))
+
+
+def _heading_layout(candidate, previous):
+    """Require a typographic distinction or an outdent from real answer content."""
+    if candidate.get("bold"):
+        return True
+    x = candidate.get("text_x")
+    if x is None:
+        return False
+    return any(b.get("kind") == "text" and b.get("text") and
+               b.get("bullet") and b.get("text_x", x) >= x + 6
+               for b in previous)
+
+
 def _is_next_section(block):
     # The flag is derived from the PDF on each parse (including old project ZIPs).
     # A user who edits that source line must never have the edit hidden.
@@ -753,10 +783,37 @@ def mark_next_section_headings(cards):
         # A whole, independent heading must identify the next source card and
         # not the current source card. This is intentionally not a keyword list
         # or a fuzzy match; it works equally for Capillarité and other subjects.
-        if any(_section_contains(value, label) for value in own):
+        if any(_section_contains(value, label) or _section_variant(value, label) for value in own):
             continue
-        if not any(_section_contains(value, label) for value in upcoming):
-            continue
+        matches_title = any(_section_contains(value, label) or _section_variant(value, label)
+                            for value in upcoming)
+        if not matches_title:
+            # OneNote often writes the heading *before* CARTE, but the next
+            # question starts with a singular form or uses only the main noun.
+            # Look at the first lines of the next source, not AI-generated text.
+            if not _heading_layout(candidate, blocks[:last]):
+                continue
+            next_lines = [b["text"] for b in following.get("source_elements", [])
+                          if b.get("kind") == "text" and b.get("text")][:4]
+            current_lines = own + [b["text"] for b in blocks[:last]
+                                   if b.get("kind") == "text" and b.get("text")]
+            if any(_section_variant(value, label) for value in current_lines):
+                continue
+            exact_next = any(_section_variant(value, label) for value in next_lines)
+            words = _section_words(label)
+            # A distinctive leading noun + heading layout + the next title
+            # reusing that noun is sufficient (e.g. Dipôles électrostatiques
+            # before "Dipôle électrique"). Never use generic heading words.
+            generic = {"définition", "structure", "fonction", "propriété", "exemple",
+                       "remarque", "application", "relation", "caractéristique",
+                       "principe", "effet", "type", "système", "généralité"}
+            main = words[0] if words else ""
+            related_next = (_heading_words_only(label) and len(words) >= 2
+                            and len(main) >= 5 and main not in generic
+                            and any(main in _section_words(value) for value in upcoming)
+                            and not any(main in _section_words(value) for value in current_lines))
+            if not exact_next and not related_next:
+                continue
         candidate["next_section_heading"] = candidate["text"]
         current["back"] = render_blocks(blocks)
 
@@ -1234,3 +1291,4 @@ def crop(data, card, scale=2, region_index=0):
         ).tobytes("png")
     fitz.TOOLS.store_shrink(100)
     return result
+

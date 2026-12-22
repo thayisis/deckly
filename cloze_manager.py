@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from engine import render_blocks, block_notation, title_notation, render_context
-from scientific_text import render_notation, SCRIPT
+from scientific_text import render_notation, recover_source_scripts, SCRIPT
 
 PATTERN = re.compile(r"{{c([1-9]\d*)::([^{}]+?)}}", re.S)
 
@@ -71,8 +71,8 @@ def rebuild(card, changes):
         if value == field["value"]:
             continue
         if key == "title":
-            updated["title"] = value
-            updated["title_html"] = render_notation(value)
+            updated["title"] = recover_source_scripts(value, card.get("source_elements", []))
+            updated["title_html"] = render_notation(updated["title"])
             if PATTERN.search(value):
                 updated["cloze_body_only"] = False
         else:
@@ -137,3 +137,4 @@ def editor(card, token, key, ack=None):
         except ValueError as exc:
             fields.append(dict(key=field["key"], label=field["label"], error=str(exc)))
     return component(fields=fields, token=token, ack=ack, default=None, key=key)
+

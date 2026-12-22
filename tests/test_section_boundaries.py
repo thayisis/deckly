@@ -122,3 +122,28 @@ def test_heading_of_current_card_is_not_hidden_just_because_next_card_reuses_it(
         next_title="A l'interface liquide-solide, les interactions sont importantes.",
     ))
     assert "Interface liquide-solide" in fields_for(cards[0])[1]
+
+
+
+def test_plural_section_heading_after_image_not_attached_to_previous_answer():
+    data = physics_pdf(
+        tail="Dipôles électrostatiques",
+        next_title="Dipôle électrique : deux charges opposées",
+        first_title="Champ près de la surface extérieure",
+    )
+    cards = parse_pdf(data)
+    assert "Dipôles électrostatiques" not in fields_for(cards[0])[1]
+    assert "Force tangentielle" in fields_for(cards[0])[1]
+    assert "<img" in fields_for(cards[0])[1]
+    assert "Dipôle électrique" in cards[1]["front"]
+    restored = load_project(save_project(data, cards))["cards"]
+    assert fields_for(restored[0]) == fields_for(cards[0])
+
+
+def test_similar_word_is_not_enough_if_it_is_part_of_current_answer():
+    cards = parse_pdf(physics_pdf(
+        tail="Dipôles électrostatiques",
+        next_title="Dipôle électrique : deux charges opposées",
+        first_title="Moment d'un dipôle",
+    ))
+    assert "Dipôles électrostatiques" in fields_for(cards[0])[1]

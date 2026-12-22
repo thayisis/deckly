@@ -158,3 +158,65 @@ def test_split_definition_retains_scientific_suffix():
     assert '>-9</sup>' in fields_for(cards[0])[1]
     restored = load_project(save_project(data, cards))['cards']
     assert fields_for(restored[0]) == fields_for(cards[0])
+
+
+
+def test_formula_atoms_survive_equations_unicode_and_vector_arrows():
+    # A rewritten front often mentions only the named variable from an equation.
+    # The combining vector arrow is part of the variable, not a token boundary.
+    blocks = [
+        dict(kind="text", text="E⃗tg=0", layout_text="E⃗tg=0", text_runs=[
+            dict(text="E⃗", ratio=1, rise=0),
+            dict(text="tg", ratio=.7, rise=-.3),
+            dict(text="=0", ratio=1, rise=0),
+        ]),
+        dict(kind="text", text="H₂O + CO₂"),
+        dict(kind="text", text="q1/r2", layout_text="q1/r2", text_runs=[
+            dict(text="q", ratio=1, rise=0),
+            dict(text="1", ratio=.7, rise=-.3),
+            dict(text="/r", ratio=1, rise=0),
+            dict(text="2", ratio=.7, rise=.3),
+        ]),
+    ]
+    text = "Que signifie E⃗tg, H2O, CO2, q1 et r2 ?"
+    assert recover_source_scripts(text, blocks) == "Que signifie E⃗_[tg], H₂O, CO₂, q_[1] et r^[2] ?"
+    assert render_notation("E⃗_ [tg] · 10^ [−9]") == "E⃗<sub>tg</sub> · 10<sup>−9</sup>"
+    # A conflicting plain occurrence prevents guessing.
+    assert recover_source_scripts("H2O", blocks + [dict(kind="text", text="H2O")]) == "H2O"
+    # Cloze group and hint must not be altered.
+    assert recover_source_scripts("{{c2::q1::q1}}", blocks) == "{{c2::q_[1]::q1}}"
+
+
+def test_rewritten_recto_uses_scripts_from_formula_in_verso(tmp_path):
+    with fitz.open() as doc:
+        p = doc.new_page()
+        p.insert_text((40, 35), "CARTE")
+        p.insert_text((40, 70), "Champ")
+        p.insert_text((60, 110), "E", fontsize=12)
+        p.insert_text((68, 113), "tg", fontsize=8)
+        p.insert_text((75, 110), "=0", fontsize=12)
+        data = doc.tobytes()
+    digest = hashlib.sha256(data).hexdigest()
+    cards = parse_pdf(data)
+    req, states = make_request(cards, digest)
+    response = dict(req, cards=[dict(id=req["cards"][0]["id"],
+                                   front="Que signifie Etg ?", move_source_title=False)])
+    corrected, _ = apply_corrections(cards, digest, req, states, json.dumps(response))
+    assert "E<sub>tg</sub>" in fields_for(corrected[0])[0]
+    restored = load_project(save_project(data, corrected))["cards"]
+    raw, plan = build_apkg(restored, set(), "Regression recto", digest)
+    assert plan["cards"] == 1
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        db = tmp_path / "collection.anki2"
+        db.write_bytes(archive.read("collection.anki2"))
+    with sqlite3.connect(db) as db:
+        front = db.execute("select flds from notes").fetchone()[0].split("\x1f")[0]
+        assert "E<sub>tg</sub>" in front
+
+
+def test_unicode_negative_exponent_and_editor_keep_source_form():
+    blocks = [dict(kind="text", text="10⁻⁹ et 10^[−8]")]
+    assert recover_source_scripts("10-9, 10−8", blocks) == "10⁻⁹, 10^[−8]"
+    cards = parse_pdf(fixture())
+    edited = rebuild(cards[0], {"title": "H2O et 10-9"})
+    assert fields_for(edited)[0] == "H<sub>2</sub>O et 10<sup>-9</sup>"
