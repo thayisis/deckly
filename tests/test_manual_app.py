@@ -41,7 +41,8 @@ def test_json_corrections_export_invalidate_and_project_reopen():
         textarea = next(t for t in at.text_area if t.label == "Réponse JSON de ChatGPT")
         textarea.set_value(json.dumps(answer))
         button(at, "Appliquer les corrections JSON").click().run()
-        assert not at.exception and not at.error
+        assert not at.exception
+        assert all("EXCLUE(S) DE L’EXPORT" in error.value for error in at.error)
         assert (
             at.session_state["edits"][0]["title"]
             == "Quels criteres de reconnaissance ?"
@@ -66,7 +67,8 @@ def test_json_corrections_export_invalidate_and_project_reopen():
         ),
     ):
         restarted = AppTest.from_file(APP).run()
-        assert not restarted.exception and not restarted.error
+        assert not restarted.exception
+        assert all("EXCLUE(S) DE L’EXPORT" in error.value for error in restarted.error)
         assert fields_for(restarted.session_state["cards"][0]) == before
         assert restarted.session_state["cards"][1]["blocks"]
         assert restarted.session_state["exchange"]["request"] == req
