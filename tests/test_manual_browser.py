@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import re
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,7 @@ def test_pdf_manual_chatgpt_download_and_project_reopen(local_app, tmp_path):
                 )
             ).to_be_visible()
             export = page.get_by_role(
-                "button", name="Exporter les cartes valides en .apkg", exact=True
+                "button", name=re.compile(r"^Exporter (?:toutes les cartes|les cartes valides) en \.apkg")
             )
             export.click()
             expect(
@@ -107,7 +108,7 @@ def test_pdf_manual_chatgpt_download_and_project_reopen(local_app, tmp_path):
                 "Quels criteres de reconnaissance ?"
             )
             fresh.get_by_role(
-                "button", name="Exporter les cartes valides en .apkg", exact=True
+                "button", name=re.compile(r"^Exporter (?:toutes les cartes|les cartes valides) en \.apkg")
             ).click()
             expect(
                 fresh.get_by_text(

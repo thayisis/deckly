@@ -28,12 +28,43 @@ def _order(item):
     return item["page"], round(item["bbox"][1], 1), item["bbox"][0]
 
 
+def _page_blocks(page):
+    """Read glyphs and image geometry without materializing unused source PNGs.
+
+    rawdict with images can decode the entire page's pictures at once, even
+    though we subsequently render the visible crops. Preserve original block
+    IDs and fall back to the full extraction if text grouping differs.
+    """
+    flags = fitz.TEXTFLAGS_RAWDICT
+    tp = page.get_textpage(flags=flags)
+    images = tp.extractIMGINFO()
+    if not images:
+        return tp.extractRAWDICT()["blocks"]
+    layout = tp.extractBLOCKS()
+    del tp
+    text = page.get_text("rawdict", flags=flags & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+    positions = [item for item in layout if item[6] == 0]
+    # The images can influence text grouping. In that case retain the exact
+    # original extraction rather than risk altered text or source identifiers.
+    if len(positions) != len(text) or any(
+        tuple(item[:4]) != tuple(block["bbox"])
+        for item, block in zip(positions, text)
+    ):
+        return page.get_text("rawdict")["blocks"]
+    indexed = [(item[5], block) for item, block in zip(positions, text)]
+    indexed += [(image["number"], dict(image, type=1)) for image in images]
+    indexed.sort(key=lambda pair: pair[0])
+    if [number for number, _ in indexed] != list(range(len(indexed))):
+        return page.get_text("rawdict")["blocks"]
+    return [block for _, block in indexed]
+
+
 def extract_elements(doc):
     """Extract physical lines, original glyph positions and displayed image regions."""
     elements = []
     for page in doc:
-        raw = page.get_text("rawdict")
-        for bi, block in enumerate(raw["blocks"]):
+        page_images = 0
+        for bi, block in enumerate(_page_blocks(page)):
             if block["type"] == 1:
                 rect = fitz.Rect(block["bbox"]) & page.rect
                 if rect.is_empty:
@@ -51,6 +82,12 @@ def extract_elements(doc):
                 image = page.get_pixmap(
                     matrix=fitz.Matrix(scale, scale), clip=rect, alpha=False
                 ).tobytes("png")
+                page_images += 1
+                # A long one-page PDF can otherwise retain decoded pixmaps for
+                # dozens of images in MuPDF's global cache. Release only cached
+                # resources; the exported image bytes remain unchanged.
+                if page_images % 4 == 0:
+                    fitz.TOOLS.store_shrink(100)
                 name = hashlib.sha256(image).hexdigest() + ".png"
                 elements.append(
                     dict(
@@ -947,6 +984,8 @@ def parse_pdf(data):
                     + [e["bullet_source"] for e in title_lines if "bullet_source" in e],
                 )
             )
+    # The document is closed; release decoded PDF resources before editing/export.
+    fitz.TOOLS.store_shrink(100)
     # The raw context/metadata remain unchanged so older ZIPs still validate.
     label_forms = {}
     for element in elements:
@@ -1190,6 +1229,8 @@ def crop(data, card, scale=2, region_index=0):
         page = doc[region["page"]]
         rect = fitz.Rect(region["bbox"]) & page.rect
         zoom = min(scale, math.sqrt(16_000_000 / max(rect.get_area(), 1)))
-        return page.get_pixmap(
+        result = page.get_pixmap(
             matrix=fitz.Matrix(zoom, zoom), clip=rect, alpha=False
         ).tobytes("png")
+    fitz.TOOLS.store_shrink(100)
+    return result

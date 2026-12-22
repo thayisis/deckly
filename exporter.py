@@ -235,8 +235,10 @@ def _build_legacy_apkg(cards, validated, deck_name, document_digest, *, selected
             for name, raw in card["media"]:
                 if Path(name).name != name:
                     raise ValueError("Nom de média invalide.")
-                if name in paths and paths[name].read_bytes() != raw:
-                    raise ValueError("Collision de médias.")
+                if name in paths:
+                    if not _same_bytes(paths[name].open("rb"), raw):
+                        raise ValueError("Collision de médias.")
+                    continue
                 path = Path(tmp) / name
                 path.write_bytes(raw)
                 paths[name] = path
@@ -244,30 +246,46 @@ def _build_legacy_apkg(cards, validated, deck_name, document_digest, *, selected
         package.media_files = [str(p) for p in paths.values()]
         out = Path(tmp) / "cards.apkg"
         package.write_to_file(str(out))
-        payload = out.read_bytes()
-    verify_apkg(
-        payload,
-        expected,
-        plan["cards"],
-        {n: p for i in plan["included"] for n, p in cards[i]["media"]},
-    )
-    return payload, plan
+        # Validate from disk before allocating the final download in memory.
+        verify_apkg(
+            out, expected, plan["cards"],
+            {n: p for i in plan["included"] for n, p in cards[i]["media"]},
+        )
+        return out.read_bytes(), plan
+
+
+def _same_bytes(stream, expected):
+    """Compare exact bytes in bounded chunks (also validates the ZIP entry CRC)."""
+    with stream:
+        view = memoryview(expected)
+        for offset in range(0, len(view), 1024 * 1024):
+            chunk = stream.read(min(1024 * 1024, len(view) - offset))
+            if chunk != view[offset:offset + len(chunk)] or not chunk:
+                return False
+            if len(chunk) != min(1024 * 1024, len(view) - offset):
+                return False
+        return not stream.read(1)
 
 
 def verify_apkg(payload, expected, expected_cards, expected_media):
     """Verify current output's DB, model types/templates, fields, ordinals and all media bytes."""
+    source = io.BytesIO(payload) if isinstance(payload, bytes) else payload
     with (
-        zipfile.ZipFile(io.BytesIO(payload)) as archive,
+        zipfile.ZipFile(source) as archive,
         tempfile.TemporaryDirectory() as tmp,
     ):
         if archive.testzip() is not None:
             raise ValueError("Archive corrompue.")
         media = json.loads(archive.read("media"))
-        actual_media = {name: archive.read(key) for key, name in media.items()}
-        if actual_media != expected_media:
+        if len(media) != len(expected_media) or set(media.values()) != set(expected_media):
             raise ValueError("Les médias exportés diffèrent des sources.")
+        for key, name in media.items():
+            if not _same_bytes(archive.open(key), expected_media[name]):
+                raise ValueError("Les médias exportés diffèrent des sources.")
         path = Path(tmp) / "collection.anki2"
-        path.write_bytes(archive.read("collection.anki2"))
+        import shutil
+        with archive.open("collection.anki2") as source, path.open("wb") as target:
+            shutil.copyfileobj(source, target, length=1024 * 1024)
         with sqlite3.connect(path) as db:
             notes = db.execute("select mid,flds,guid from notes order by id").fetchall()
             if notes != [

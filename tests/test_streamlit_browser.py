@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+import re
 import socket
 import subprocess
 import sys
@@ -104,7 +105,7 @@ def test_draw_review_download_and_invalidate_in_actual_streamlit(local_app, tmp_
             frame.locator("body[data-ready=true]").wait_for(timeout=20000)
             assert frame.locator("svg rect").count() == 0
             button = page.get_by_role(
-                "button", name="Exporter les cartes valides en .apkg", exact=True
+                "button", name=re.compile(r"^Exporter (?:toutes les cartes|les cartes valides) en \.apkg")
             )
             expect(button).to_be_disabled()
             frame.locator("#overlay").scroll_into_view_if_needed()
@@ -248,7 +249,7 @@ def test_cloze_touch_create_scroll_renumber_remove(local_app, tmp_path):
             expect(frame.locator("#masks")).to_contain_text("C1 — vitesse", timeout=20000)
             expect(frame.locator("#status")).to_contain_text("Cloze créée", timeout=20000)
             expect(page.get_by_text("Cloze 2 / 2", exact=True)).to_be_visible()
-            export = page.get_by_role("button", name="Exporter les cartes valides en .apkg", exact=False)
+            export = page.get_by_role("button", name=re.compile(r"^Exporter (?:toutes les cartes|les cartes valides) en \.apkg"))
             expect(export).to_be_enabled()
             frame.locator("#masks input").fill("2")
             frame.get_by_role("button", name="Changer le groupe").tap()

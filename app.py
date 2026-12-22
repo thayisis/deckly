@@ -20,6 +20,7 @@ from engine import (
 from scientific_text import render_notation
 from exporter import build_apkg, export_plan, export_reason, source_bundle, fields_for
 from exporter import cloze_numbers
+from share_package import share_anki_package
 from cloze_preview import preview_cloze
 from cloze_manager import editor as cloze_editor, apply_event as apply_cloze_event, duplicate_cloze
 from manual_workflow import (
@@ -138,6 +139,7 @@ if st.session_state.get("input_id") != input_id:
         correction_notice=None,
         export_selection=None,
         pending_duplicate=None,
+        last_source_crop=None,
     )
 data = st.session_state.pdf_data
 digest = st.session_state.digest
@@ -378,7 +380,14 @@ with left:
             key="region_" + prefix,
         )
     try:
-        image = crop(data, card, zoom, region)
+        # A click on Export must not reopen and rasterize a 100+ MiB PDF.
+        # Keep only the last crop; navigation/zoom changes replace this entry.
+        crop_key = (input_id, index, region, zoom)
+        cached_crop = st.session_state.get("last_source_crop")
+        if cached_crop is None or cached_crop[0] != crop_key:
+            cached_crop = (crop_key, crop(data, card, zoom, region))
+            st.session_state.last_source_crop = cached_crop
+        image = cached_crop[1]
         encoded = base64.b64encode(image).decode()
         components.html(
             '<div style="height:600px;overflow:auto"><img alt="Zone du PDF" '
@@ -685,94 +694,6 @@ if st.button(
         )
     except Exception as error:
         st.error(f"Export impossible : {error}")
-def share_anki_package(payload):
-    """Offer the native share sheet without navigating away from Deckly."""
-    encoded = base64.b64encode(payload).decode("ascii")
-    markup = """
-    <!doctype html>
-    <html lang="fr"><head><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>
-      body { margin: 0; font: 14px system-ui, sans-serif; color: #946F7D; }
-      button { background: #AD7189; color: white; border: 0; border-radius: 10px;
-        min-height: 44px; padding: 8px 15px; font: 600 15px system-ui, sans-serif;
-        cursor: pointer; }
-      button:disabled { opacity: .55; cursor: default; }
-      #share-status { margin-top: 6px; overflow-wrap: anywhere; }
-    </style></head><body>
-    <button id="share-anki" type="button" disabled>Ouvrir dans Anki — iPad / iPhone</button>
-    <div id="share-status" role="status" aria-live="polite">Préparation du partage…</div>
-    <script>
-    (() => {
-      const button = document.getElementById("share-anki");
-      const status = document.getElementById("share-status");
-      const encoded = "__DECKLY_APKG_BASE64__";
-      let shareNavigator = null;
-      let shareData = null;
-      const candidates = [];
-      // A same-origin Streamlit iframe can use the top-level Web Share API.
-      // User activation from the button propagates to ancestor windows.
-      try { if (window.parent !== window) candidates.push(window.parent); } catch (_) {}
-      candidates.push(window);
-      try {
-        const parts = [];
-        for (let offset = 0; offset < encoded.length; offset += 32768) {
-          const raw = atob(encoded.slice(offset, offset + 32768));
-          const bytes = new Uint8Array(raw.length);
-          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-          parts.push(bytes);
-        }
-        for (const candidate of candidates) {
-          try {
-            const nav = candidate.navigator;
-            if (typeof nav.share !== "function" || typeof nav.canShare !== "function") continue;
-            const file = new candidate.File(parts, "anki_studio.apkg",
-              {type: "application/octet-stream"});
-            const data = {files: [file]};
-            if (nav.canShare(data)) {
-              shareNavigator = nav;
-              shareData = data;
-              break;
-            }
-          } catch (_) { /* Try the local iframe if parent access is restricted. */ }
-        }
-      } catch (_) { /* Keep the ordinary download available if preparation fails. */ }
-      if (!shareNavigator) {
-        status.textContent = "Partage direct indisponible sur cet appareil. Utilise le téléchargement classique.";
-        return;
-      }
-      button.disabled = false;
-      status.textContent = "Choisis Anki dans le menu de partage Apple.";
-      button.addEventListener("click", async () => {
-        button.disabled = true;
-        status.textContent = "Ouverture du menu de partage…";
-        try {
-          // No fetch, server round trip, download or navigation before share:
-          // iPadOS requires the original user gesture.
-          await shareNavigator.share(shareData);
-          status.textContent = "Partage terminé. Tu peux reprendre Deckly.";
-        } catch (error) {
-          if (error && error.name === "AbortError") {
-            status.textContent = "Partage annulé. Tu peux réessayer.";
-          } else {
-            status.textContent = "Partage refusé (" + (error && error.name || "erreur") +
-              "). Utilise le téléchargement classique si nécessaire.";
-          }
-        } finally {
-          button.disabled = false;
-        }
-      });
-      // Some iOS versions suspend the app or leave the share promise pending.
-      // Do not permanently disable retry after the app becomes visible again.
-      window.addEventListener("pageshow", () => { button.disabled = false; });
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) button.disabled = false;
-      });
-    })();
-    </script></body></html>
-    """
-    components.html(markup.replace("__DECKLY_APKG_BASE64__", encoded),
-                    height=115, scrolling=False)
 
 
 if st.session_state.apkg:
@@ -781,6 +702,7 @@ if st.session_state.apkg:
         st.session_state.apkg,
         file_name="anki_studio.apkg",
         mime="application/octet-stream",
+        on_click="ignore",
     )
     share_anki_package(st.session_state.apkg)
 if st.button("Préparer le dossier source complet (.zip)"):

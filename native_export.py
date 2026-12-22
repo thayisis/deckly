@@ -41,6 +41,7 @@ def build_native_apkg(cards, plan, deck_name, digest, legacy_builder):
         if other:
             legacy, _ = legacy_builder(cards, other, deck_name, digest, selected=other)
             (root / "base.apkg").write_bytes(legacy)
+            del legacy  # the isolated worker reads this from disk
         entries = []
         media = {}
         for i in plan["included"]:
@@ -71,9 +72,12 @@ def build_native_apkg(cards, plan, deck_name, digest, legacy_builder):
             for name, raw in card["media"]:
                 if Path(name).name != name:
                     raise ValueError("Nom de média invalide.")
-                if name in media and media[name] != hashlib.sha256(raw).hexdigest():
-                    raise ValueError("Collision de médias.")
-                media[name] = hashlib.sha256(raw).hexdigest()
+                checksum = hashlib.sha256(raw).hexdigest()
+                if name in media:
+                    if media[name] != checksum:
+                        raise ValueError("Collision de médias.")
+                    continue
+                media[name] = checksum
                 (root / "input-media" / name).write_bytes(raw)
         manifest = dict(
             deck_name=deck_name, notes=entries, cards=plan["cards"], media=media

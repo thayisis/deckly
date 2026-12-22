@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import sys
 
@@ -75,10 +76,10 @@ def verify(col, manifest):
             model = note.note_type()
             assert model["type"] == (1 if e["kind"] == "CARTE CLOZE" else 0)
     for name, digest in manifest["media"].items():
-        assert (
-            hashlib.sha256((Path(col.media.dir()) / name).read_bytes()).hexdigest()
-            == digest
-        ), (name, "media changed")
+        with (Path(col.media.dir()) / name).open("rb") as media_file:
+            assert hashlib.file_digest(media_file, "sha256").hexdigest() == digest, (
+                name, "media changed"
+            )
 
 
 def run(root):
@@ -117,7 +118,7 @@ def run(root):
         for name, digest in manifest["media"].items():
             target = Path(col.media.dir()) / name
             if not target.exists():
-                target.write_bytes((root / "input-media" / name).read_bytes())
+                shutil.copyfile(root / "input-media" / name, target)
         verify(col, manifest)
         col.export_anki_package(
             out_path=str(root / "native.apkg"),

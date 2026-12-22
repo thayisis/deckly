@@ -11,6 +11,13 @@ from test_regressions import pdf
 
 
 def button(at, label):
+    # The export label includes the number of exclusions, or "toutes" when
+    # every note is exportable; match the action without requiring stale copy.
+    if label == "Exporter les cartes valides en .apkg":
+        return next(b for b in at.button if b.label.startswith((
+            "Exporter les cartes valides en .apkg",
+            "Exporter toutes les cartes en .apkg",
+        )))
     return next(b for b in at.button if b.label == label)
 
 
