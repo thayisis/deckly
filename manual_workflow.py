@@ -40,7 +40,7 @@ def state_hash(card):
         {k: v for k, v in block.items() if k != "next_section_heading"}
         for block in card["blocks"]
     ]
-    value["back"] = render_blocks(value["blocks"])
+    value["back"] = render_blocks(value["blocks"], legacy_layout=True)
     # Review gestures do not change the text exchange. Geometry and content do.
     if value.get("io"):
         value["io"] = {

@@ -448,10 +448,10 @@ def render_context(card):
     return render_notation(" — ".join(context_notation(card))) + " — " if card.get("context") else ""
 
 
-def _display_bullet(value):
+def _display_bullet(value, *, legacy_layout=False):
     # Wingdings' Unicode mappings (§, ®, }) do not represent the printed
     # bullet. Keep numbering; normalize other glyphs for ordinary HTML fonts.
-    return value if re.fullmatch(r"\d+[.)]", value) else "•"
+    return value if (re.fullmatch(r"\d+[.)]", value) or (not legacy_layout and re.fullmatch(r"[ivxIVX]+[.)]", value))) else "•"
 
 
 def _numbered_list_display(blocks):
@@ -593,6 +593,303 @@ def _numbered_list_display(blocks):
         tail["continuation"] = True
         if detached is not None:
             skip.add(detached)
+
+    return [b for i, b in enumerate(items) if i not in skip]
+
+
+# PDF list numbering is sometimes drawn as independent glyphs, sometimes also
+# encoded in the text run. Recover the logical list *only in the display copy*.
+_LIST_NUMBER = re.compile(r"^\s*([1-9]\d{0,2}|[ivxIVX]{1,6})(?:([.)])(?=\s|$)|(?=\s|$))\s*")
+_ROMAN_ORDINALS = {
+    "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6,
+    "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12,
+    "xiii": 13, "xiv": 14, "xv": 15, "xvi": 16, "xvii": 17,
+    "xviii": 18, "xix": 19, "xx": 20,
+}
+
+
+def _repair_list_fragments(items):
+    """Join separated labels and normalize corroborated list numbering.
+
+    This runs after the older specific duplicate repair. It keeps every
+    original block, its coordinates, media, masks and edits in the project.
+    Only source-identifiable numbered fragments with geometric/sequence
+    evidence are folded into their display row.
+    """
+    def unchanged(b):
+        return (b.get("kind") == "text" and b.get("bbox") is not None
+                and b.get("page") is not None
+                and b.get("text") == b.get("layout_text"))
+
+    def ordinal(label):
+        if label.isdecimal():
+            return ("number", int(label))
+        n = _ROMAN_ORDINALS.get(label.lower())
+        return ("roman", n) if n is not None else None
+
+    def prefix(text):
+        m = _LIST_NUMBER.match(text)
+        if not m or not ordinal(m[1]):
+            return None
+        return ordinal(m[1]), m[1], bool(m[2]), m.end()
+
+    def quantity_remainder(rest):
+        return bool(re.match(
+            r"(?:[=+×÷*/−<>≤≥±%]|(?:mol|mmol|µmol|μmol|nmol|kg|mg|g|mL|L|cm|mm|nm|m|s|ms|Hz|N|Pa|J|W|V|A|K|M|°C)\b)",
+            rest
+        ))
+
+    def marker(b):
+        if not unchanged(b) or b.get("image_source_id"):
+            return None
+        value = b["text"]
+        external = prefix(b.get("bullet_text", "")) if b.get("bullet") else None
+        if external and external[3] != len(b["bullet_text"]):
+            external = None
+        parsed = prefix(value)
+        if external:
+            key, label, explicit, _ = external
+            return dict(key=key, label=label, explicit=True, cut=0,
+                        detached=not value.strip(" \t.)"), external=True)
+        if parsed:
+            key, label, explicit, cut = parsed
+            rest = value[cut:]
+            # Bare quantities and equations are content, not numbering,
+            # even if consecutive values happen to lie on adjacent lines.
+            if not explicit and quantity_remainder(rest):
+                return None
+            # A bare Roman word in ordinary prose is not a list without a
+            # following sibling sequence (e.g. the English pronoun I).
+            return dict(key=key, label=label, explicit=explicit, cut=cut,
+                        detached=not value[cut:].strip(" \t.)"), external=False)
+        return None
+
+    def x(b):
+        return b.get("text_x", b["bbox"][0])
+
+    def font(b):
+        return max(1, b.get("font_size", 12))
+
+    def close(a, b, same_line=False):
+        if a["page"] != b["page"]:
+            return False
+        delta = b["bbox"][1] - a["bbox"][1]
+        scale = max(font(a), font(b))
+        return -scale * .45 <= delta <= scale * (.45 if same_line else 1.8)
+
+    def trim(block, cut):
+        if not cut:
+            return
+        runs = source_runs(block)
+        value = block["text"]
+        block["text"] = block["layout_text"] = value[cut:]
+        if runs:
+            block["text_runs"] = slice_runs(runs, cut, len(value))
+
+    def repeated_prefix(value, mark, offset=0):
+        """Detect a second copy, not a larger number or decimal quantity."""
+        rest = value[offset:]
+        # A leading punctuation fragment before the repeated digit is common.
+        m = re.match(r"[.)]?\s*" + re.escape(mark["label"]) +
+                     r"(?:[.)](?=\s)|(?=\s))\s+(?=[^\W\d_])", rest, re.I)
+        # A detached list label next to '1 mol' does not make the 1
+        # part of the list label; it is the actual quantity.
+        return offset + m.end() if m and not quantity_remainder(rest[m.end():]) else None
+
+    # A separated close parenthesis may actually close a preceding sentence
+    # or formula. In that case do not fold it into a list label.
+    open_before = {}
+    open_parens = 0
+    for i, block in enumerate(items):
+        open_before[i] = open_parens
+        if block.get("kind") != "text":
+            continue
+        value = block.get("text", "")
+        desc = marker(block)
+        if desc and not desc["external"]:
+            value = value[desc["cut"]:]
+        for char in value:
+            if char == "(":
+                open_parens += 1
+            elif char == ")":
+                open_parens = max(0, open_parens - 1)
+
+    rows = []
+    paired = set()
+    for i, block in enumerate(items):
+        if i in paired:
+            continue
+        mark = marker(block)
+        if not mark:
+            continue
+        row = dict(mark, source=i, target=i, fragments=[], col=x(block),
+                   duplicate=None, same_line=False)
+        if mark["detached"]:
+            fragments = []
+            for j in range(i + 1, min(len(items), i + 4)):
+                target = items[j]
+                if not unchanged(target) or not close(block, target):
+                    break
+                if target["text"].strip() in (")", ".") and not target.get("bullet"):
+                    if target["text"].strip() == ")" and open_before[j] > 0:
+                        break
+                    fragments.append(j)
+                    continue
+                other = marker(target)
+                if other and other["key"] != mark["key"]:
+                    break
+                if other and other["detached"]:
+                    break
+                duplicate = (other["cut"] if other else
+                             repeated_prefix(target["text"], mark))
+                # Text to the right of a detached mark, never a separate
+                # paragraph to its left. Permit equal text origins if the
+                # source line repeats the exact number.
+                if x(target) < x(block) + (0 if duplicate is not None else 3):
+                    break
+                if not target["text"].strip() or target.get("bullet") and not other:
+                    break
+                row.update(target=j, fragments=[i] + fragments,
+                           duplicate=duplicate, cut=0,
+                           same_line=close(block, target, same_line=True))
+                paired.add(j)
+                break
+            if row["target"] == i:
+                # Keep unmatched markers: they may represent real content.
+                continue
+        else:
+            row["duplicate"] = repeated_prefix(block["text"], mark, mark["cut"])
+        rows.append(row)
+
+    # Find consecutive neighbors in each physical list column. Do not treat
+    # numbers in nested lists (which restart from 1) as one flat sequence.
+    sequence = set()
+    links = {}
+    for pos, row in enumerate(rows):
+        candidate = items[row["source"]]
+        for direction in (-1, 1):
+            j = pos + direction
+            while 0 <= j < len(rows):
+                peer = rows[j]
+                other = items[peer["source"]]
+                if other["page"] != candidate["page"]:
+                    break
+                # A duplicated glyph extends the apparent left edge by one
+                # label-width. Accept that small shift only when a fragment
+                # was actually detected. A parent heading closes the group.
+                fragment = (row["duplicate"] is not None or peer["duplicate"] is not None
+                            or row["source"] != row["target"]
+                            or peer["source"] != peer["target"])
+                tolerance = max(12, 1.8 * max(font(candidate), font(other))) if fragment else 12
+                if peer["key"][0] != row["key"][0] and peer["col"] < row["col"] - 6:
+                    break
+                if peer["key"][0] == row["key"][0] and abs(peer["col"] - row["col"]) <= tolerance:
+                    if peer["key"][1] == row["key"][1] + direction:
+                        sequence.update((pos, j))
+                        links.setdefault(pos, set()).add(j)
+                        links.setdefault(j, set()).add(pos)
+                    break
+                j += direction
+
+    skip = set()
+    normalized = set()
+    paren_artifact = False
+    for pos, row in enumerate(rows):
+        target = items[row["target"]]
+        source = items[row["source"]]
+        attached = row["source"] != row["target"]
+        confirmed = pos in sequence
+        if attached:
+            # A detached bare numeral is only safe with a sequence or a
+            # physically repeated copy; explicit punctuation plus same-row
+            # geometry is also sufficient.
+            if not (confirmed or row["same_line"] and
+                    (row["explicit"] or row["duplicate"] is not None)):
+                continue
+        elif not (row["explicit"] or confirmed):
+            continue
+
+        cut = row["cut"]
+        duplicate = row["duplicate"]
+        if duplicate is not None:
+            # When the first marker is a detached glyph, a repeated *bare*
+            # number in its neighboring run is corroborated by the geometry.
+            # Inline duplication needs a sequence AND explicit artifact
+            # punctuation, or an external label extracted from a second glyph.
+            if attached and (row["same_line"] or confirmed):
+                # If the neighboring text contains its own genuine list
+                # marker with an additional numeric quantity, remove just
+                # that list marker; do not strip the quantity.
+                cut = duplicate
+            elif confirmed and (
+                (row["external"] and source.get("bullet_source") is not None)
+                or source["text"][cut:].lstrip().startswith((".", ")"))
+                or not row["explicit"]
+            ):
+                rest = source["text"][duplicate:].lstrip()
+                # A quantity such as '1 mol' or '2 kg' can be the real
+                # content of an item; preserve it rather than guess.
+                if not quantity_remainder(rest):
+                    cut = duplicate
+        trim(target, cut)
+        target.update(bullet=True, bullet_text=row["label"] + ".",
+                      continuation=False, normalized_list=True)
+        normalized.add(row["target"])
+        if attached and (any(items[k].get("text", "").strip() == ")" for k in row["fragments"])
+                         or source.get("text", "").rstrip().endswith(")") and not source.get("bullet")):
+            paren_artifact = True
+        skip.update(row["fragments"])
+
+    # Align a recovered sibling group to the text column of its intact
+    # entries rather than to the accidental left edge of an extra digit.
+    # Honor any explicit indentation edit (its origin no longer matches).
+    visited = set()
+    for root in links:
+        if root in visited:
+            continue
+        pending, group = [root], []
+        while pending:
+            pos = pending.pop()
+            if pos in visited:
+                continue
+            visited.add(pos)
+            group.append(pos)
+            pending.extend(links.get(pos, ()))
+        if not any(rows[pos]["duplicate"] is not None or rows[pos]["source"] != rows[pos]["target"]
+                   for pos in group):
+            continue
+        siblings = [items[rows[pos]["target"]] for pos in group if rows[pos]["target"] in normalized]
+        if len(siblings) < 2:
+            continue
+        origins = [x(b) - float(b.get("indent", 0)) for b in siblings]
+        if max(origins) - min(origins) > 1:
+            continue  # do not undo a user's indentation edit
+        anchor = max(siblings, key=lambda b: b.get("indent", 0))
+        for b in siblings:
+            b["indent"], b["level"] = anchor.get("indent", 0), anchor.get("level", 0)
+
+    # Split closing parentheses used by the PDF's numbering glyph can appear
+    # at the end of a nested list. Only hide unmatched isolated ')' after a
+    # confirmed list sequence, with no pending opening parenthesis in content.
+    balance = 0
+    previous = None
+    for i, block in enumerate(items):
+        if i in skip:
+            continue
+        if (paren_artifact and len(sequence) >= 2 and unchanged(block) and block["text"].strip() == ")"
+                and not block.get("bullet") and balance == 0
+                and previous in normalized and close(items[previous], block)
+                and x(block) <= x(items[previous]) + 1.8 * font(block)):
+            skip.add(i)
+            continue
+        if block.get("kind") == "text":
+            text = block.get("text", "")
+            for c in text:
+                if c == "(":
+                    balance += 1
+                elif c == ")":
+                    balance = max(0, balance - 1)
+        previous = i
 
     return [b for i, b in enumerate(items) if i not in skip]
 
@@ -818,9 +1115,12 @@ def mark_next_section_headings(cards):
         current["back"] = render_blocks(blocks)
 
 
-def render_blocks(blocks):
+def render_blocks(blocks, *, legacy_layout=False):
     """HTML derived from editable text + physical indentation, preserving line order."""
-    blocks = _clean_redundant_display(_numbered_list_display(study_blocks(blocks)))
+    blocks = _numbered_list_display(study_blocks(blocks))
+    if not legacy_layout:
+        blocks = _repair_list_fragments(blocks)
+    blocks = _clean_redundant_display(blocks)
     result = []
     image_ids = {b.get("source_id") for b in blocks if b["kind"] == "image"}
     associated = {}
@@ -849,7 +1149,7 @@ def render_blocks(blocks):
                     )
                     glyphs += (
                         f'<span style="position:absolute;right:100%;margin-right:8px;top:{fraction:g}%">'
-                        f"{html.escape(_display_bullet(linked.get('bullet_text', '•')))}</span>"
+                        f"{html.escape(_display_bullet(linked.get('bullet_text', '•'), legacy_layout=legacy_layout))}</span>"
                     )
             # Display at the source layout width, not the PNG's raster width.
             # Like indentation above, map PDF points to CSS pixels so small
@@ -866,12 +1166,13 @@ def render_blocks(blocks):
             )
         else:
             bullet = block.get("bullet_text", "") if block.get("bullet") else ""
+            list_style = ";white-space:nowrap;font-variant-numeric:tabular-nums" if block.get("normalized_list") else ""
             # Separate display lines preserve uncertain wraps and each bullet point.
             # Hanging bullets must not shift text relative to wrapped lines.
             glyph = (
                 (
-                    f'<span style="position:absolute;right:100%;margin-right:8px">'
-                    f"{html.escape(_display_bullet(bullet))}</span>"
+                    f'<span style="position:absolute;right:100%;margin-right:8px{list_style}">'
+                    f"{html.escape(_display_bullet(bullet, legacy_layout=legacy_layout))}</span>"
                 )
                 if bullet
                 else ""
